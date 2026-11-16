@@ -78,7 +78,7 @@ type Embedding [EmbeddingDim]float32
 // Normalize выполняет L2-нормализацию вектора на месте (приводит длину к 1.0).
 func (v *Embedding) Normalize() {
 	var sumSq float64
-	for i := 0; i < EmbeddingDim; i++ {
+	for i := range EmbeddingDim {
 		val := float64(v[i])
 		sumSq += val * val
 	}
@@ -87,7 +87,7 @@ func (v *Embedding) Normalize() {
 		return
 	}
 	invNorm := float32(1.0 / norm)
-	for i := 0; i < EmbeddingDim; i++ {
+	for i := range EmbeddingDim {
 		v[i] *= invNorm
 	}
 }
@@ -95,7 +95,7 @@ func (v *Embedding) Normalize() {
 // CosineSimilarity вычисляет косинусное сходство двух L2-нормализованных векторов.
 func (v *Embedding) CosineSimilarity(other *Embedding) float32 {
 	var dot float32
-	for i := 0; i < EmbeddingDim; i++ {
+	for i := range EmbeddingDim {
 		dot += v[i] * other[i]
 	}
 	return dot
@@ -104,7 +104,7 @@ func (v *Embedding) CosineSimilarity(other *Embedding) float32 {
 // ToBytes сериализует вектор в LittleEndian BLOB (2048 байт) для хранения в SQLite.
 func (v *Embedding) ToBytes() []byte {
 	buf := make([]byte, EmbeddingByteSize)
-	for i := 0; i < EmbeddingDim; i++ {
+	for i := range EmbeddingDim {
 		binary.LittleEndian.PutUint32(buf[i*4:(i+1)*4], math.Float32bits(v[i]))
 	}
 	return buf
@@ -116,7 +116,7 @@ func EmbeddingFromBytes(b []byte) (Embedding, error) {
 	if len(b) != EmbeddingByteSize {
 		return v, ErrInvalidEmbedding
 	}
-	for i := 0; i < EmbeddingDim; i++ {
+	for i := range EmbeddingDim {
 		bits := binary.LittleEndian.Uint32(b[i*4 : (i+1)*4])
 		val := math.Float32frombits(bits)
 		if math.IsNaN(float64(val)) || math.IsInf(float64(val), 0) {
