@@ -1,4 +1,4 @@
-# UNCENSORED-WAVE: ARCHITECTURE & DATA CONTRACTS (v1.0)
+# razhintify: ARCHITECTURE & DATA CONTRACTS (v1.0)
 
 Этот документ является единым источником правды для всех модулей и ИИ-агентов проекта.
 Любые изменения форматов JSON, схемы SQLite или сигнатур в `internal/domain` запрещены без обновления этого файла.
