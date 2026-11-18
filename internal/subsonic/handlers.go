@@ -1,11 +1,14 @@
 package subsonic
 
 import (
+	"encoding/base64"
 	"fmt"
+	"log"
 	"math/rand"
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -16,11 +19,13 @@ import (
 
 // ServeHTTP handles Subsonic REST API requests.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// Enable CORS for all responses (needed for Feishin and web clients)
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS, HEAD")
+	w.Header().Set("Access-Control-Allow-Headers", "*")
+
 	// Support CORS preflight
 	if r.Method == http.MethodOptions {
-		w.Header().Set("Access-Control-Allow-Origin", "*")
-		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS, HEAD")
-		w.Header().Set("Access-Control-Allow-Headers", "*")
 		w.WriteHeader(http.StatusOK)
 		return
 	}
@@ -34,6 +39,20 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.handlePing(w, r)
 	case "getLicense":
 		s.handleGetLicense(w, r)
+	case "getUser":
+		s.handleGetUser(w, r)
+	case "getUsers":
+		s.handleGetUsers(w, r)
+	case "getOpenSubsonicExtensions":
+		s.handleGetOpenSubsonicExtensions(w, r)
+	case "getScanStatus":
+		s.handleGetScanStatus(w, r)
+	case "getGenres":
+		s.handleGetGenres(w, r)
+	case "getArtists":
+		s.handleGetArtists(w, r)
+	case "getIndexes":
+		s.handleGetIndexes(w, r)
 	case "getPlaylists":
 		s.handleGetPlaylists(w, r)
 	case "getPlaylist":
@@ -89,6 +108,169 @@ func (s *Server) handleGetLicense(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// handleGetUser implements /rest/getUser.view.
+func (s *Server) handleGetUser(w http.ResponseWriter, r *http.Request) {
+	username := r.FormValue("username")
+	if username == "" {
+		username = r.FormValue("u")
+	}
+	if username == "" {
+		username = "user"
+	}
+	s.writeJSON(w, SubsonicResponse{
+		Status: "ok",
+		User: &User{
+			Username:            username,
+			Email:               username + "@razhintify.local",
+			ScrobblingEnabled:   true,
+			AdminRole:           true,
+			SettingsRole:        true,
+			DownloadRole:        true,
+			UploadRole:          true,
+			PlaylistRole:        true,
+			CoverArtRole:        true,
+			CommentRole:         true,
+			PodcastRole:         true,
+			StreamRole:          true,
+			JukeboxRole:         true,
+			ShareRole:           true,
+			VideoConversionRole: true,
+			Folder:              []int{1},
+		},
+	})
+}
+
+// handleGetUsers implements /rest/getUsers.view.
+func (s *Server) handleGetUsers(w http.ResponseWriter, r *http.Request) {
+	username := r.FormValue("u")
+	if username == "" {
+		username = "user"
+	}
+	s.writeJSON(w, SubsonicResponse{
+		Status: "ok",
+		Users: &UsersList{
+			User: []User{
+				{
+					Username:            username,
+					Email:               username + "@razhintify.local",
+					ScrobblingEnabled:   true,
+					AdminRole:           true,
+					SettingsRole:        true,
+					DownloadRole:        true,
+					UploadRole:          true,
+					PlaylistRole:        true,
+					CoverArtRole:        true,
+					CommentRole:         true,
+					PodcastRole:         true,
+					StreamRole:          true,
+					JukeboxRole:         true,
+					ShareRole:           true,
+					VideoConversionRole: true,
+					Folder:              []int{1},
+				},
+			},
+		},
+	})
+}
+
+// handleGetOpenSubsonicExtensions implements /rest/getOpenSubsonicExtensions.view.
+func (s *Server) handleGetOpenSubsonicExtensions(w http.ResponseWriter, r *http.Request) {
+	s.writeJSON(w, SubsonicResponse{
+		Status:                 "ok",
+		OpenSubsonicExtensions: []OpenSubsonicExtension{},
+	})
+}
+
+// handleGetScanStatus implements /rest/getScanStatus.view.
+func (s *Server) handleGetScanStatus(w http.ResponseWriter, r *http.Request) {
+	s.mu.RLock()
+	count := int64(len(s.tracks))
+	s.mu.RUnlock()
+
+	s.writeJSON(w, SubsonicResponse{
+		Status: "ok",
+		ScanStatus: &ScanStatus{
+			Scanning: false,
+			Count:    count,
+		},
+	})
+}
+
+// handleGetGenres implements /rest/getGenres.view.
+func (s *Server) handleGetGenres(w http.ResponseWriter, r *http.Request) {
+	s.writeJSON(w, SubsonicResponse{
+		Status: "ok",
+		Genres: &GenresList{
+			Genre: []Genre{},
+		},
+	})
+}
+
+// handleGetArtists implements /rest/getArtists.view.
+func (s *Server) handleGetArtists(w http.ResponseWriter, r *http.Request) {
+	s.writeJSON(w, SubsonicResponse{
+		Status: "ok",
+		Artists: &ArtistsList{
+			IgnoredArticles: "The El La Los Las Le Les",
+			Index:           s.getArtistIndexes(),
+		},
+	})
+}
+
+// handleGetIndexes implements /rest/getIndexes.view.
+func (s *Server) handleGetIndexes(w http.ResponseWriter, r *http.Request) {
+	s.writeJSON(w, SubsonicResponse{
+		Status: "ok",
+		Indexes: &IndexesList{
+			LastModified:    time.Now().UnixMilli(),
+			IgnoredArticles: "The El La Los Las Le Les",
+			Index:           s.getArtistIndexes(),
+		},
+	})
+}
+
+// getArtistIndexes builds index groups from cached tracks.
+func (s *Server) getArtistIndexes() []IndexItem {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	artistMap := make(map[string]int)
+	for _, t := range s.tracks {
+		if t.Artist != "" {
+			artistMap[t.Artist]++
+		}
+	}
+
+	grouped := make(map[string][]ArtistID3)
+	for name := range artistMap {
+		ch := "#"
+		runes := []rune(strings.ToUpper(name))
+		if len(runes) > 0 && runes[0] >= 'A' && runes[0] <= 'Z' {
+			ch = string(runes[0])
+		}
+		grouped[ch] = append(grouped[ch], ArtistID3{
+			ID:         name,
+			Name:       name,
+			AlbumCount: 1,
+		})
+	}
+
+	keys := make([]string, 0, len(grouped))
+	for k := range grouped {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	indexes := make([]IndexItem, 0, len(keys))
+	for _, k := range keys {
+		indexes = append(indexes, IndexItem{
+			Name:   k,
+			Artist: grouped[k],
+		})
+	}
+	return indexes
+}
+
 // handleGetPlaylists implements /rest/getPlaylists.view.
 // Exposes daily_mix.json as "Daily Mix" plus all playlists from catalog_manifest.json.
 func (s *Server) handleGetPlaylists(w http.ResponseWriter, r *http.Request) {
@@ -124,14 +306,12 @@ func (s *Server) handleGetPlaylists(w http.ResponseWriter, r *http.Request) {
 		})
 	} else {
 		list = append(list, PlaylistHeader{
-			ID:        "daily_mix",
-			Name:      "Daily Mix",
-			Comment:   "Personalized Daily Recommendation Mix",
-			Owner:     "admin",
-			Public:    true,
-			SongCount: 0,
-			Duration:  0,
-			CoverArt:  "daily_mix",
+			ID:       "daily_mix",
+			Name:     "Daily Mix",
+			Comment:  "Personalized Daily Recommendation Mix",
+			Owner:    "admin",
+			Public:   true,
+			CoverArt: "daily_mix",
 		})
 	}
 
@@ -327,6 +507,7 @@ func (s *Server) handleGetRandomSongs(w http.ResponseWriter, r *http.Request) {
 
 // handleSearch3 implements /rest/search3.view.
 // If query is not found locally and queue is enabled, enqueues domain.WantedRequest.
+// Falls back to external catalog search if no local results found.
 func (s *Server) handleSearch3(w http.ResponseWriter, r *http.Request) {
 	queryRaw := strings.TrimSpace(r.FormValue("query"))
 	query := strings.ToLower(queryRaw)
@@ -391,7 +572,30 @@ func (s *Server) handleSearch3(w http.ResponseWriter, r *http.Request) {
 		_ = s.AppendWantedRequest(wantedReq)
 	}
 
-	// Paging
+	// If no local matches, fallback to external catalog search
+	if len(matchedTracks) == 0 && query != "" && s.catalog != nil {
+		externals, err := s.catalog.SearchMetadata(r.Context(), queryRaw, 15)
+		if err != nil {
+			log.Printf("catalog search error: %v", err)
+		} else {
+			for _, meta := range externals {
+				extID := "ext_" + base64.URLEncoding.EncodeToString([]byte(meta.Artist+"::"+meta.Title))
+				extTrack := domain.Track{
+					ID:          extID,
+					Title:       meta.Title,
+					Artist:      meta.Artist,
+					Album:       meta.Album,
+					DurationSec: meta.DurationSec,
+				}
+				matchedTracks = append(matchedTracks, extTrack)
+				// Cache in tracks map for streaming lookup
+				s.mu.Lock()
+				s.tracks[extID] = extTrack
+				s.mu.Unlock()
+			}
+		}
+	}
+
 	paged := make([]ChildSong, 0)
 	if songOffset < len(matchedTracks) {
 		end := songOffset + songCount
@@ -414,11 +618,83 @@ func (s *Server) handleSearch3(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleStream implements /rest/stream.view.
-// Streams .opus file from local cache directory or proxies from Google Drive gdrive_file_id.
+// Streams .opus file from local cache directory or proxies from Google Drive.
+// If the id starts with "ext_", resolves the track on-the-fly.
 func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 	id := r.FormValue("id")
 	if id == "" {
 		s.writeError(w, 10, "Required parameter is missing: id")
+		return
+	}
+
+	// Check if it's an external track ID (live search result)
+	if strings.HasPrefix(id, "ext_") {
+		enc := strings.TrimPrefix(id, "ext_")
+		decoded, err := base64.URLEncoding.DecodeString(enc)
+		if err != nil {
+			log.Printf("failed to decode ext id: %v", err)
+			s.writeError(w, 0, "Invalid external track id")
+			return
+		}
+		parts := strings.SplitN(string(decoded), "::", 2)
+		if len(parts) != 2 {
+			log.Printf("invalid external id format: %s", decoded)
+			s.writeError(w, 0, "Invalid external track id format")
+			return
+		}
+		artist, title := parts[0], parts[1]
+
+		meta := domain.CatalogMetadata{Artist: artist, Title: title, IsExplicit: true}
+
+		// Resolve and transcode to .opus in a work dir
+		workDir := filepath.Join(s.audioDir, "..", "work")
+		if err := os.MkdirAll(workDir, 0755); err != nil {
+			log.Printf("cannot create work dir: %v", err)
+			s.writeError(w, 0, "Server error")
+			return
+		}
+		opusPath, _, err := s.resolver.ResolveAndTranscode(r.Context(), meta, workDir)
+		if err != nil {
+			log.Printf("ResolveAndTranscode error: %v", err)
+			s.writeError(w, 0, "Could not resolve track")
+			return
+		}
+
+		// Embed and store asynchronously (don't block streaming)
+		embedding, embedErr := s.embedder.EmbedAudioFile(r.Context(), opusPath)
+		if embedErr != nil {
+			log.Printf("EmbedAudioFile error: %v", embedErr)
+		}
+
+		trackID := domain.GenerateTrackID(artist, title)
+		track := domain.Track{
+			ID:          trackID,
+			Title:       title,
+			Artist:      artist,
+			Album:       "",
+			DurationSec: meta.DurationSec,
+			IsExplicit:  meta.IsExplicit,
+			AddedAt:     time.Now().UTC(),
+		}
+		if err := s.store.UpsertTrack(r.Context(), track); err != nil {
+			log.Printf("UpsertTrack error: %v", err)
+		}
+		if embedErr == nil {
+			if err := s.store.SaveEmbedding(r.Context(), trackID, embedding, s.embedder.ModelVersion()); err != nil {
+				log.Printf("SaveEmbedding error: %v", err)
+			}
+		}
+
+		// Copy opus to audioDir for future streaming
+		destPath := filepath.Join(s.audioDir, trackID+".opus")
+		if err := copyFile(opusPath, destPath); err != nil {
+			log.Printf("copy to audioDir failed: %v", err)
+		}
+
+		// Serve the file directly
+		w.Header().Set("Content-Type", "audio/opus")
+		w.Header().Set("Accept-Ranges", "bytes")
+		http.ServeFile(w, r, destPath)
 		return
 	}
 
@@ -433,7 +709,7 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Find Google Drive file ID
+	// Fallback to Drive streaming
 	s.mu.RLock()
 	t, ok := s.tracks[id]
 	s.mu.RUnlock()
@@ -535,12 +811,12 @@ func (s *Server) handleStar(w http.ResponseWriter, r *http.Request) {
 
 	for _, id := range ids {
 		ev := domain.PlayEvent{
-			EventID:     uuid.NewString(),
-			DeviceID:    devID,
-			TrackID:     id,
-			EventType:   domain.EventLike,
-			Weight:      domain.EventLike.DefaultWeight(),
-			OccurredAt:  now,
+			EventID:    uuid.NewString(),
+			DeviceID:   devID,
+			TrackID:    id,
+			EventType:  domain.EventLike,
+			Weight:     domain.EventLike.DefaultWeight(),
+			OccurredAt: now,
 		}
 		_ = s.AppendPlayEvent(ev)
 	}
@@ -571,12 +847,12 @@ func (s *Server) handleUnstar(w http.ResponseWriter, r *http.Request) {
 
 	for _, id := range ids {
 		ev := domain.PlayEvent{
-			EventID:     uuid.NewString(),
-			DeviceID:    devID,
-			TrackID:     id,
-			EventType:   evType,
-			Weight:      evType.DefaultWeight(),
-			OccurredAt:  now,
+			EventID:    uuid.NewString(),
+			DeviceID:   devID,
+			TrackID:    id,
+			EventType:  evType,
+			Weight:     evType.DefaultWeight(),
+			OccurredAt: now,
 		}
 		_ = s.AppendPlayEvent(ev)
 	}

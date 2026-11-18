@@ -611,3 +611,50 @@ func TestGetMusicFolders(t *testing.T) {
 		t.Fatalf("expected non-empty music folders")
 	}
 }
+
+func TestGetUser(t *testing.T) {
+	_, ts, _, _ := setupTestServer(t)
+
+	env := getJSON(t, ts.URL+"/rest/getUser.view?u=alice&p=pass&v=1.16.1&c=feishin&f=json")
+	if env.Response.Status != "ok" {
+		t.Fatalf("expected status ok, got %s", env.Response.Status)
+	}
+	if env.Response.User == nil {
+		t.Fatalf("expected non-nil User in response")
+	}
+	if env.Response.User.Username != "alice" {
+		t.Errorf("expected username alice, got %s", env.Response.User.Username)
+	}
+	if !env.Response.User.AdminRole {
+		t.Errorf("expected adminRole true")
+	}
+	if !env.Response.User.StreamRole {
+		t.Errorf("expected streamRole true")
+	}
+}
+
+func TestGetOpenSubsonicExtensions(t *testing.T) {
+	_, ts, _, _ := setupTestServer(t)
+
+	env := getJSON(t, ts.URL+"/rest/getOpenSubsonicExtensions.view?u=user&p=pass&v=1.16.1&c=feishin&f=json")
+	if env.Response.Status != "ok" {
+		t.Fatalf("expected status ok, got %s", env.Response.Status)
+	}
+}
+
+func TestGetArtistsAndScanStatus(t *testing.T) {
+	_, ts, _, _ := setupTestServer(t)
+
+	envScan := getJSON(t, ts.URL+"/rest/getScanStatus.view?u=user&p=pass&v=1.16.1&c=feishin&f=json")
+	if envScan.Response.Status != "ok" || envScan.Response.ScanStatus == nil {
+		t.Fatalf("expected valid scan status")
+	}
+
+	envArtists := getJSON(t, ts.URL+"/rest/getArtists.view?u=user&p=pass&v=1.16.1&c=feishin&f=json")
+	if envArtists.Response.Status != "ok" || envArtists.Response.Artists == nil {
+		t.Fatalf("expected valid artists response")
+	}
+	if len(envArtists.Response.Artists.Index) == 0 {
+		t.Errorf("expected non-empty artists index")
+	}
+}

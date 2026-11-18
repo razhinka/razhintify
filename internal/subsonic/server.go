@@ -5,9 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -48,9 +50,12 @@ type Config struct {
 	DriveStreamer   DriveStreamer
 	DisableQueue    bool
 	ServerVersion   string
+	Store           domain.StorageRepository
+	Catalog         domain.CatalogProvider
+	Resolver        domain.UncensoredResolver
+	Embedder        domain.VectorEmbedder
 }
 
-// Server implements http.Handler emulating Subsonic REST API.
 type Server struct {
 	mu              sync.RWMutex
 	manifest        *domain.CatalogManifest
@@ -64,6 +69,10 @@ type Server struct {
 	driveStreamer   DriveStreamer
 	queueMu         sync.Mutex
 	serverVersion   string
+	store           domain.StorageRepository
+	catalog         domain.CatalogProvider
+	resolver        domain.UncensoredResolver
+	embedder        domain.VectorEmbedder
 }
 
 // NewServer creates a new Subsonic API server instance.
@@ -86,6 +95,11 @@ func NewServer(cfg Config) *Server {
 		serverVersion:   srvVer,
 		tracks:          make(map[string]domain.Track),
 		playlists:       make(map[string]domain.Playlist),
+		// new deps
+		store:    cfg.Store,
+		catalog:  cfg.Catalog,
+		resolver: cfg.Resolver,
+		embedder: cfg.Embedder,
 	}
 
 	if cfg.Manifest != nil {
@@ -169,220 +183,131 @@ func (s *Server) AppendPlayEvent(event domain.PlayEvent) error {
 	return nil
 }
 
-// AppendWantedRequest appends a download request for an uncensored track to wanted_{device_id}.jsonl.
-func (s *Server) AppendWantedRequest(req domain.WantedRequest) error {
-	if !s.queueEnabled || s.queueDir == "" {
-		return nil
-	}
-	if req.RequestID == "" {
-		req.RequestID = uuid.NewString()
-	}
-	if req.RequestedAt.IsZero() {
-		req.RequestedAt = time.Now().UTC()
-	}
+// ── JSON response types ──────────────────────────────────────────────────────
 
-	s.queueMu.Lock()
-	defer s.queueMu.Unlock()
-
-	if err := os.MkdirAll(s.queueDir, 0755); err != nil {
-		return fmt.Errorf("failed to create queue dir: %w", err)
-	}
-
-	devID := sanitizeDeviceID(req.DeviceID)
-	if devID == "" {
-		devID = s.defaultDeviceID
-	}
-	req.DeviceID = devID
-
-	filePath := filepath.Join(s.queueDir, fmt.Sprintf("wanted_%s.jsonl", devID))
-	data, err := json.Marshal(req)
-	if err != nil {
-		return fmt.Errorf("failed to marshal wanted request: %w", err)
-	}
-
-	f, err := os.OpenFile(filePath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
-	if err != nil {
-		return fmt.Errorf("failed to open wanted file: %w", err)
-	}
-	defer f.Close()
-
-	if _, err := f.Write(append(data, '\n')); err != nil {
-		return fmt.Errorf("failed to write wanted request line: %w", err)
-	}
-	return nil
-}
-
-// ReadQueuedPlayEvents reads all events from events_{device_id}.jsonl.
-func (s *Server) ReadQueuedPlayEvents(deviceID string) ([]domain.PlayEvent, error) {
-	s.queueMu.Lock()
-	defer s.queueMu.Unlock()
-
-	devID := sanitizeDeviceID(deviceID)
-	if devID == "" {
-		devID = s.defaultDeviceID
-	}
-	filePath := filepath.Join(s.queueDir, fmt.Sprintf("events_%s.jsonl", devID))
-	f, err := os.Open(filePath)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, nil
-		}
-		return nil, err
-	}
-	defer f.Close()
-
-	var events []domain.PlayEvent
-	scanner := bufio.NewScanner(f)
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" {
-			continue
-		}
-		var ev domain.PlayEvent
-		if err := json.Unmarshal([]byte(line), &ev); err == nil {
-			events = append(events, ev)
-		}
-	}
-	return events, scanner.Err()
-}
-
-// ReadQueuedWantedRequests reads all wanted requests from wanted_{device_id}.jsonl.
-func (s *Server) ReadQueuedWantedRequests(deviceID string) ([]domain.WantedRequest, error) {
-	s.queueMu.Lock()
-	defer s.queueMu.Unlock()
-
-	devID := sanitizeDeviceID(deviceID)
-	if devID == "" {
-		devID = s.defaultDeviceID
-	}
-	filePath := filepath.Join(s.queueDir, fmt.Sprintf("wanted_%s.jsonl", devID))
-	f, err := os.Open(filePath)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, nil
-		}
-		return nil, err
-	}
-	defer f.Close()
-
-	var requests []domain.WantedRequest
-	scanner := bufio.NewScanner(f)
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" {
-			continue
-		}
-		var req domain.WantedRequest
-		if err := json.Unmarshal([]byte(line), &req); err == nil {
-			requests = append(requests, req)
-		}
-	}
-	return requests, scanner.Err()
-}
-
-// getDeviceID extracts the device ID from the request or falls back to server default.
-func (s *Server) getDeviceID(r *http.Request) string {
-	if d := r.FormValue("device_id"); d != "" {
-		return sanitizeDeviceID(d)
-	}
-	if d := r.FormValue("deviceId"); d != "" {
-		return sanitizeDeviceID(d)
-	}
-	if c := r.FormValue("c"); c != "" {
-		return sanitizeDeviceID(c)
-	}
-	return s.defaultDeviceID
-}
-
-// sanitizeDeviceID cleans a device ID string to be safe for filenames.
-func sanitizeDeviceID(raw string) string {
-	raw = strings.TrimSpace(strings.ToLower(raw))
-	if raw == "" {
-		return ""
-	}
-	var sb strings.Builder
-	for _, r := range raw {
-		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_' || r == '-' {
-			sb.WriteRune(r)
-		} else {
-			sb.WriteRune('_')
-		}
-	}
-	return sb.String()
-}
-
-// trackToChildSong converts a domain.Track to a Subsonic ChildSong DTO.
-func trackToChildSong(t domain.Track) ChildSong {
-	cover := t.GDriveCoverID
-	if cover == "" {
-		cover = t.ID
-	}
-	addedStr := ""
-	if !t.AddedAt.IsZero() {
-		addedStr = t.AddedAt.Format(time.RFC3339)
-	}
-	return ChildSong{
-		ID:          t.ID,
-		Parent:      t.Album,
-		IsDir:       false,
-		Title:       t.Title,
-		Album:       t.Album,
-		Artist:      t.Artist,
-		CoverArt:    cover,
-		Size:        t.FileSizeBytes,
-		ContentType: "audio/opus",
-		Suffix:      "opus",
-		Duration:    t.DurationSec,
-		BitRate:     160,
-		Path:        t.ID + ".opus",
-		Created:     addedStr,
-		Type:        "music",
-		IsVideo:     false,
-	}
-}
-
-// Subsonic JSON Envelope Types
-
-// ResponseEnvelope represents the root JSON object returned by Subsonic API.
+// ResponseEnvelope is the top-level JSON wrapper returned by all endpoints.
 type ResponseEnvelope struct {
 	Response SubsonicResponse `json:"subsonic-response"`
 }
 
-// SubsonicResponse represents the "subsonic-response" object.
+// SubsonicResponse is the inner response object.
 type SubsonicResponse struct {
-	Status        string          `json:"status"`
-	Version       string          `json:"version"`
-	Type          string          `json:"type,omitempty"`
-	ServerVersion string          `json:"serverVersion,omitempty"`
-	OpenSubsonic  bool            `json:"openSubsonic,omitempty"`
-	Error         *SubsonicError  `json:"error,omitempty"`
-	License       *License        `json:"license,omitempty"`
-	Playlists     *PlaylistsList  `json:"playlists,omitempty"`
-	Playlist      *PlaylistDetail `json:"playlist,omitempty"`
-	RandomSongs   *RandomSongs    `json:"randomSongs,omitempty"`
-	SearchResult3 *SearchResult3  `json:"searchResult3,omitempty"`
-	MusicFolders  *MusicFolders   `json:"musicFolders,omitempty"`
+	Status                 string                  `json:"status"`
+	Version                string                  `json:"version"`
+	Type                   string                  `json:"type"`
+	ServerVersion          string                  `json:"serverVersion,omitempty"`
+	OpenSubsonic           bool                    `json:"openSubsonic"`
+	Error                  *ErrorResponse          `json:"error,omitempty"`
+	License                *License                `json:"license,omitempty"`
+	User                   *User                   `json:"user,omitempty"`
+	Users                  *UsersList              `json:"users,omitempty"`
+	Playlists              *PlaylistsList          `json:"playlists,omitempty"`
+	Playlist               *PlaylistDetail         `json:"playlist,omitempty"`
+	RandomSongs            *RandomSongs            `json:"randomSongs,omitempty"`
+	SearchResult3          *SearchResult3          `json:"searchResult3,omitempty"`
+	MusicFolders           *MusicFolders           `json:"musicFolders,omitempty"`
+	ScanStatus             *ScanStatus             `json:"scanStatus,omitempty"`
+	Genres                 *GenresList             `json:"genres,omitempty"`
+	Artists                *ArtistsList            `json:"artists,omitempty"`
+	Indexes                *IndexesList            `json:"indexes,omitempty"`
+	OpenSubsonicExtensions []OpenSubsonicExtension `json:"openSubsonicExtensions,omitempty"`
 }
 
-// SubsonicError holds error details for failed responses.
-type SubsonicError struct {
+// User represents a Subsonic user and their permissions/roles.
+type User struct {
+	Username            string `json:"username"`
+	Email               string `json:"email,omitempty"`
+	ScrobblingEnabled   bool   `json:"scrobblingEnabled"`
+	AdminRole           bool   `json:"adminRole"`
+	SettingsRole        bool   `json:"settingsRole"`
+	DownloadRole        bool   `json:"downloadRole"`
+	UploadRole          bool   `json:"uploadRole"`
+	PlaylistRole        bool   `json:"playlistRole"`
+	CoverArtRole        bool   `json:"coverArtRole"`
+	CommentRole         bool   `json:"commentRole"`
+	PodcastRole         bool   `json:"podcastRole"`
+	StreamRole          bool   `json:"streamRole"`
+	JukeboxRole         bool   `json:"jukeboxRole"`
+	ShareRole           bool   `json:"shareRole"`
+	VideoConversionRole bool   `json:"videoConversionRole"`
+	Folder              []int  `json:"folder,omitempty"`
+}
+
+// UsersList wraps a list of users.
+type UsersList struct {
+	User []User `json:"user"`
+}
+
+// ScanStatus represents the media library scan status.
+type ScanStatus struct {
+	Scanning bool  `json:"scanning"`
+	Count    int64 `json:"count"`
+}
+
+// Genre represents a single musical genre.
+type Genre struct {
+	Value      string `json:"value"`
+	SongCount  int    `json:"songCount"`
+	AlbumCount int    `json:"albumCount"`
+}
+
+// GenresList wraps a list of genres.
+type GenresList struct {
+	Genre []Genre `json:"genre"`
+}
+
+// ArtistID3 represents an artist in ID3 views.
+type ArtistID3 struct {
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	CoverArt   string `json:"coverArt,omitempty"`
+	AlbumCount int    `json:"albumCount"`
+}
+
+// IndexItem groups artists under an index header (e.g. 'A', 'B', '#').
+type IndexItem struct {
+	Name   string      `json:"name"`
+	Artist []ArtistID3 `json:"artist"`
+}
+
+// ArtistsList wraps an indexed artist directory.
+type ArtistsList struct {
+	IgnoredArticles string      `json:"ignoredArticles"`
+	Index           []IndexItem `json:"index"`
+}
+
+// IndexesList wraps library indexes.
+type IndexesList struct {
+	LastModified    int64       `json:"lastModified"`
+	IgnoredArticles string      `json:"ignoredArticles"`
+	Index           []IndexItem `json:"index"`
+}
+
+// OpenSubsonicExtension describes an OpenSubsonic API extension.
+type OpenSubsonicExtension struct {
+	Name     string `json:"name"`
+	Versions []int  `json:"versions"`
+}
+
+// ErrorResponse represents a Subsonic API error.
+type ErrorResponse struct {
 	Code    int    `json:"code"`
 	Message string `json:"message"`
 }
 
-// License holds license response info.
+// License is the license object returned by getLicense.
 type License struct {
 	Valid          bool   `json:"valid"`
-	Email          string `json:"email,omitempty"`
-	LicenseExpires string `json:"licenseExpires,omitempty"`
+	Email          string `json:"email"`
+	LicenseExpires string `json:"licenseExpires"`
 }
 
-// PlaylistsList contains a list of playlist summaries.
+// PlaylistsList contains a list of playlist headers.
 type PlaylistsList struct {
 	Playlist []PlaylistHeader `json:"playlist"`
 }
 
-// PlaylistHeader summarizes a playlist in getPlaylists.
+// PlaylistHeader is a summary of a playlist (no track entries).
 type PlaylistHeader struct {
 	ID        string `json:"id"`
 	Name      string `json:"name"`
@@ -396,7 +321,7 @@ type PlaylistHeader struct {
 	CoverArt  string `json:"coverArt,omitempty"`
 }
 
-// PlaylistDetail contains full playlist details with track entries.
+// PlaylistDetail is a full playlist including track entries.
 type PlaylistDetail struct {
 	ID        string      `json:"id"`
 	Name      string      `json:"name"`
@@ -411,7 +336,7 @@ type PlaylistDetail struct {
 	Entry     []ChildSong `json:"entry"`
 }
 
-// ChildSong represents a song in Subsonic responses.
+// ChildSong represents a single track in Subsonic API format.
 type ChildSong struct {
 	ID          string `json:"id"`
 	Parent      string `json:"parent,omitempty"`
@@ -420,94 +345,224 @@ type ChildSong struct {
 	Album       string `json:"album,omitempty"`
 	Artist      string `json:"artist,omitempty"`
 	Track       int    `json:"track,omitempty"`
-	Year        int    `json:"year,omitempty"`
-	Genre       string `json:"genre,omitempty"`
 	CoverArt    string `json:"coverArt,omitempty"`
 	Size        int64  `json:"size,omitempty"`
 	ContentType string `json:"contentType,omitempty"`
 	Suffix      string `json:"suffix,omitempty"`
-	Duration    int    `json:"duration"`
+	Duration    int    `json:"duration,omitempty"`
 	BitRate     int    `json:"bitRate,omitempty"`
 	Path        string `json:"path,omitempty"`
-	PlayCount   int64  `json:"playCount,omitempty"`
 	Created     string `json:"created,omitempty"`
-	Starred     string `json:"starred,omitempty"`
 	Type        string `json:"type,omitempty"`
-	IsVideo     bool   `json:"isVideo"`
+	IsVideo     bool   `json:"isVideo,omitempty"`
 }
 
-// RandomSongs holds the response for getRandomSongs.
+// RandomSongs wraps a list of random songs.
 type RandomSongs struct {
 	Song []ChildSong `json:"song"`
 }
 
-// SearchResult3 holds the response for search3.
+// SearchResult3 holds search results.
 type SearchResult3 struct {
+	Artist []Artist    `json:"artist"`
+	Album  []Album     `json:"album"`
 	Song   []ChildSong `json:"song"`
-	Artist []Artist    `json:"artist,omitempty"`
-	Album  []Album     `json:"album,omitempty"`
 }
 
-// Artist represents artist in search3 response.
+// Artist is a minimal artist object.
 type Artist struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	CoverArt  string `json:"coverArt,omitempty"`
-	AlbumCount int   `json:"albumCount,omitempty"`
+	ID   string `json:"id"`
+	Name string `json:"name"`
 }
 
-// Album represents album in search3 response.
+// Album is a minimal album object.
 type Album struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	Artist    string `json:"artist,omitempty"`
-	ArtistID  string `json:"artistId,omitempty"`
-	CoverArt  string `json:"coverArt,omitempty"`
-	SongCount int    `json:"songCount,omitempty"`
-	Duration  int    `json:"duration,omitempty"`
-	Created   string `json:"created,omitempty"`
+	ID   string `json:"id"`
+	Name string `json:"name"`
 }
 
-// MusicFolders represents music folders list.
+// MusicFolders wraps a list of music folders.
 type MusicFolders struct {
 	MusicFolder []MusicFolder `json:"musicFolder"`
 }
 
-// MusicFolder represents a single music folder.
+// MusicFolder represents a single music library folder.
 type MusicFolder struct {
 	ID   int    `json:"id"`
 	Name string `json:"name"`
 }
 
-// writeJSON writes the Subsonic JSON envelope response to w.
+// ── Helper methods ───────────────────────────────────────────────────────────
+
+// writeJSON serialises resp into a Subsonic ResponseEnvelope and writes JSON.
 func (s *Server) writeJSON(w http.ResponseWriter, resp SubsonicResponse) {
-	if resp.Version == "" {
-		resp.Version = SubsonicProtocolVersion
-	}
-	if resp.Type == "" {
-		resp.Type = ServerType
-	}
-	if resp.ServerVersion == "" {
-		resp.ServerVersion = s.serverVersion
-	}
+	resp.Version = SubsonicProtocolVersion
+	resp.Type = ServerType
+	resp.ServerVersion = s.serverVersion
 	resp.OpenSubsonic = true
-
-	wrapper := ResponseEnvelope{
-		Response: resp,
-	}
-
+	env := ResponseEnvelope{Response: resp}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.Header().Set("Access-Control-Allow-Origin", "*")
-	_ = json.NewEncoder(w).Encode(wrapper)
+	_ = json.NewEncoder(w).Encode(env)
 }
 
-// writeError writes a Subsonic error response in JSON format.
-func (s *Server) writeError(w http.ResponseWriter, code int, message string) {
+// writeError writes a failed Subsonic response with the given error code and message.
+func (s *Server) writeError(w http.ResponseWriter, code int, msg string) {
 	s.writeJSON(w, SubsonicResponse{
 		Status: "failed",
-		Error: &SubsonicError{
-			Code:    code,
-			Message: message,
-		},
+		Error:  &ErrorResponse{Code: code, Message: msg},
 	})
 }
+
+// getDeviceID extracts a sanitised device ID from the request's "c" (client) parameter.
+func (s *Server) getDeviceID(r *http.Request) string {
+	c := r.FormValue("c")
+	if c == "" {
+		return s.defaultDeviceID
+	}
+	return sanitizeDeviceID(c)
+}
+
+// sanitizeDeviceID replaces characters that are unsafe for filenames.
+var reUnsafe = regexp.MustCompile(`[^a-zA-Z0-9_\-]`)
+
+func sanitizeDeviceID(id string) string {
+	return reUnsafe.ReplaceAllString(id, "_")
+}
+
+// trackToChildSong converts a domain.Track to Subsonic ChildSong format.
+func trackToChildSong(t domain.Track) ChildSong {
+	created := ""
+	if !t.AddedAt.IsZero() {
+		created = t.AddedAt.Format(time.RFC3339)
+	}
+	return ChildSong{
+		ID:          t.ID,
+		IsDir:       false,
+		Title:       t.Title,
+		Album:       t.Album,
+		Artist:      t.Artist,
+		CoverArt:    t.GDriveCoverID,
+		Size:        t.FileSizeBytes,
+		ContentType: "audio/opus",
+		Suffix:      "opus",
+		Duration:    t.DurationSec,
+		BitRate:     160,
+		Path:        t.ID + ".opus",
+		Created:     created,
+		Type:        "music",
+	}
+}
+
+// copyFile copies src to dst, creating dst if it does not exist.
+func copyFile(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.Create(dst)
+	if err != nil {
+		return err
+	}
+	defer out.Close()
+	_, err = io.Copy(out, in)
+	return err
+}
+
+// AppendWantedRequest writes a WantedRequest to wanted_{deviceID}.jsonl.
+func (s *Server) AppendWantedRequest(req domain.WantedRequest) error {
+	if !s.queueEnabled || s.queueDir == "" {
+		return nil
+	}
+	if req.RequestID == "" {
+		req.RequestID = uuid.NewString()
+	}
+	if req.RequestedAt.IsZero() {
+		req.RequestedAt = time.Now().UTC()
+	}
+	devID := sanitizeDeviceID(req.DeviceID)
+	if devID == "" {
+		devID = s.defaultDeviceID
+	}
+	req.DeviceID = devID
+
+	s.queueMu.Lock()
+	defer s.queueMu.Unlock()
+
+	if err := os.MkdirAll(s.queueDir, 0755); err != nil {
+		return fmt.Errorf("failed to create queue dir: %w", err)
+	}
+	filePath := filepath.Join(s.queueDir, fmt.Sprintf("wanted_%s.jsonl", devID))
+	data, err := json.Marshal(req)
+	if err != nil {
+		return fmt.Errorf("failed to marshal wanted request: %w", err)
+	}
+	f, err := os.OpenFile(filePath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
+	if err != nil {
+		return fmt.Errorf("failed to open wanted queue file: %w", err)
+	}
+	defer f.Close()
+	if _, err := f.Write(append(data, '\n')); err != nil {
+		return fmt.Errorf("failed to write wanted request: %w", err)
+	}
+	return nil
+}
+
+// ReadQueuedWantedRequests reads all wanted requests for a device from the queue file.
+func (s *Server) ReadQueuedWantedRequests(deviceID string) ([]domain.WantedRequest, error) {
+	devID := sanitizeDeviceID(deviceID)
+	filePath := filepath.Join(s.queueDir, fmt.Sprintf("wanted_%s.jsonl", devID))
+	f, err := os.Open(filePath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	defer f.Close()
+
+	var out []domain.WantedRequest
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" {
+			continue
+		}
+		var req domain.WantedRequest
+		if err := json.Unmarshal([]byte(line), &req); err != nil {
+			continue
+		}
+		out = append(out, req)
+	}
+	return out, sc.Err()
+}
+
+// ReadQueuedPlayEvents reads all play events for a device from the queue file.
+func (s *Server) ReadQueuedPlayEvents(deviceID string) ([]domain.PlayEvent, error) {
+	devID := sanitizeDeviceID(deviceID)
+	filePath := filepath.Join(s.queueDir, fmt.Sprintf("events_%s.jsonl", devID))
+	f, err := os.Open(filePath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	defer f.Close()
+
+	var out []domain.PlayEvent
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" {
+			continue
+		}
+		var ev domain.PlayEvent
+		if err := json.Unmarshal([]byte(line), &ev); err != nil {
+			continue
+		}
+		out = append(out, ev)
+	}
+	return out, sc.Err()
+}
+
