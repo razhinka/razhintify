@@ -6,63 +6,63 @@ import (
 	"fmt"
 )
 
-const schemaSQL = `
+const schemaDDL = `
 CREATE TABLE IF NOT EXISTS tracks (
     id TEXT PRIMARY KEY,
-    title TEXT,
-    artist TEXT,
-    album TEXT,
-    duration_sec INT,
-    is_explicit INT,
-    uncensored_confidence REAL,
-    source_provider TEXT,
-    source_url TEXT,
-    gdrive_file_id TEXT,
-    gdrive_cover_id TEXT,
-    file_size_bytes INT,
-    added_at DATETIME
+    title TEXT NOT NULL,
+    artist TEXT NOT NULL,
+    album TEXT NOT NULL DEFAULT '',
+    track_number INTEGER NOT NULL DEFAULT 0,
+    duration_sec INTEGER NOT NULL DEFAULT 0,
+    file_ext TEXT NOT NULL,
+    mime_type TEXT NOT NULL,
+    file_size_bytes INTEGER NOT NULL DEFAULT 0,
+    source_type TEXT NOT NULL,
+    source_url TEXT NOT NULL DEFAULT '',
+    cover_url TEXT NOT NULL DEFAULT '',
+    gdrive_file_id TEXT NOT NULL DEFAULT '',
+    gdrive_cover_id TEXT NOT NULL DEFAULT '',
+    is_starred INTEGER NOT NULL DEFAULT 0,
+    added_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS track_embeddings (
+CREATE TABLE IF NOT EXISTS local_cache (
     track_id TEXT PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE,
-    embedding BLOB NOT NULL,
-    model_version TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS play_events (
-    event_id TEXT PRIMARY KEY,
-    device_id TEXT,
-    track_id TEXT,
-    event_type TEXT,
-    weight REAL,
-    listened_sec INT,
-    occurred_at INT64
-);
-
-CREATE TABLE IF NOT EXISTS taste_clusters (
-    cluster_id INT PRIMARY KEY,
-    is_negative INT,
-    centroid BLOB NOT NULL,
-    track_count INT,
-    updated_at DATETIME
+    local_path TEXT NOT NULL,
+    size_bytes INTEGER NOT NULL,
+    last_accessed_at TEXT NOT NULL,
+    is_pinned INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS playlists (
     id TEXT PRIMARY KEY,
-    name TEXT,
-    track_ids_json TEXT,
-    updated_at DATETIME
+    name TEXT NOT NULL,
+    comment TEXT NOT NULL DEFAULT '',
+    track_ids_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL
 );
 
-CREATE INDEX IF NOT EXISTS idx_tracks_gdrive_file_id ON tracks(gdrive_file_id);
-CREATE INDEX IF NOT EXISTS idx_play_events_occurred_at ON play_events(occurred_at);
-CREATE INDEX IF NOT EXISTS idx_play_events_dislike ON play_events(event_type, track_id);
+CREATE TABLE IF NOT EXISTS play_events (
+    event_id TEXT PRIMARY KEY,
+    device_id TEXT NOT NULL,
+    track_id TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    weight REAL NOT NULL,
+    listened_sec INTEGER NOT NULL DEFAULT 0,
+    occurred_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_tracks_starred ON tracks(is_starred);
+CREATE INDEX IF NOT EXISTS idx_tracks_gdrive ON tracks(gdrive_file_id);
+CREATE INDEX IF NOT EXISTS idx_local_cache_lru ON local_cache(is_pinned, last_accessed_at);
+CREATE INDEX IF NOT EXISTS idx_play_events_occurred ON play_events(occurred_at);
 `
 
-// RunMigrations executes all necessary DDL statements to set up the database schema.
+// RunMigrations applies the v3 SQLite schema idempotently.
 func RunMigrations(ctx context.Context, db *sql.DB) error {
-	if _, err := db.ExecContext(ctx, schemaSQL); err != nil {
-		return fmt.Errorf("store: failed to run migrations: %w", err)
+	if _, err := db.ExecContext(ctx, schemaDDL); err != nil {
+		return fmt.Errorf("store: apply schema: %w", err)
 	}
 	return nil
 }

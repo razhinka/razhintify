@@ -3,7 +3,6 @@ package store_test
 import (
 	"context"
 	"errors"
-	"math"
 	"testing"
 	"time"
 
@@ -11,485 +10,210 @@ import (
 	"razhintify/internal/store"
 )
 
-func newTestStore(t *testing.T) (*store.SQLiteRepository, func()) {
+func newTestRepo(t *testing.T) *store.SQLiteRepository {
 	t.Helper()
-	s, err := store.New(":memory:")
+	repo, err := store.New(":memory:")
 	if err != nil {
-		t.Fatalf("failed to create in-memory store: %v", err)
+		t.Fatalf("store.New(:memory:) failed: %v", err)
 	}
-	cleanup := func() {
-		_ = s.Close()
-	}
-	return s, cleanup
+	t.Cleanup(func() {
+		_ = repo.Close()
+	})
+	return repo
 }
 
-func sampleEmbedding(seed float32) domain.Embedding {
-	var emb domain.Embedding
-	for i := 0; i < domain.EmbeddingDim; i++ {
-		emb[i] = seed + float32(i)*0.001
+func makeTrack(id, artist, title string, ext domain.FileExt, src domain.SourceType) domain.Track {
+	now := time.Now().UTC().Truncate(time.Second)
+	return domain.Track{
+		ID:            id,
+		Title:         title,
+		Artist:        artist,
+		Album:         "Test Album",
+		TrackNumber:   1,
+		DurationSec:   185,
+		FileExt:       ext,
+		MimeType:      ext.MimeType(),
+		FileSizeBytes: 8_000_000,
+		SourceType:    src,
+		SourceURL:     "https://example.com/" + id,
+		CoverURL:      "https://example.com/" + id + ".jpg",
+		AddedAt:       now,
+		UpdatedAt:     now,
 	}
-	emb.Normalize()
-	return emb
 }
 
-func TestTracksCRUD(t *testing.T) {
-	s, cleanup := newTestStore(t)
-	defer cleanup()
-
+func TestTracks_CRUD_And_PreserveFields(t *testing.T) {
 	ctx := context.Background()
+	repo := newTestRepo(t)
 
-	// 1. Get non-existent track
-	_, err := s.GetTrackByID(ctx, "non_existent")
-	if !errors.Is(err, domain.ErrTrackNotFound) {
-		t.Fatalf("expected ErrTrackNotFound, got: %v", err)
+	if _, err := repo.GetTrackByID(ctx, "missing"); !errors.Is(err, domain.ErrTrackNotFound) {
+		t.Fatalf("expected ErrTrackNotFound, got %v", err)
 	}
 
-	// 2. Insert new track
-	t1 := domain.Track{
-		ID:                   "track_001",
-		Title:                "Test Title",
-		Artist:               "Test Artist",
-		Album:                "Test Album",
-		DurationSec:          210,
-		IsExplicit:           true,
-		UncensoredConfidence: 0.95,
-		SourceProvider:       domain.ProviderHitmos,
-		SourceURL:            "https://hitmos.test/audio/1",
-		GDriveFileID:         "", // Unsynced
-		GDriveCoverID:        "cover_001",
-		FileSizeBytes:        4194304,
-		AddedAt:              time.Now().UTC().Truncate(time.Millisecond),
+	tr := makeTrack("tr1", "King Krule", "Baby Blue", domain.ExtFLAC, domain.SourceManual)
+	tr.IsStarred = true
+	tr.GDriveFileID = "gd_audio_1"
+	tr.GDriveCoverID = "gd_cover_1"
+
+	if err := repo.UpsertTrack(ctx, tr); err != nil {
+		t.Fatalf("UpsertTrack failed: %v", err)
 	}
 
-	if err := s.UpsertTrack(ctx, t1); err != nil {
-		t.Fatalf("failed to insert track: %v", err)
-	}
-
-	// 3. Get track and verify fields
-	got, err := s.GetTrackByID(ctx, t1.ID)
+	got, err := repo.GetTrackByID(ctx, "tr1")
 	if err != nil {
-		t.Fatalf("failed to get track: %v", err)
+		t.Fatalf("GetTrackByID failed: %v", err)
 	}
-	if got.ID != t1.ID || got.Title != t1.Title || got.Artist != t1.Artist ||
-		got.Album != t1.Album || got.DurationSec != t1.DurationSec ||
-		got.IsExplicit != t1.IsExplicit || got.UncensoredConfidence != t1.UncensoredConfidence ||
-		got.SourceProvider != t1.SourceProvider || got.SourceURL != t1.SourceURL ||
-		got.GDriveFileID != t1.GDriveFileID || got.GDriveCoverID != t1.GDriveCoverID ||
-		got.FileSizeBytes != t1.FileSizeBytes || !got.AddedAt.Equal(t1.AddedAt) {
-		t.Fatalf("retrieved track does not match: got %+v, expected %+v", got, t1)
+	if got.FileExt != domain.ExtFLAC || got.MimeType != "audio/flac" || got.SourceType != domain.SourceManual {
+		t.Fatalf("unexpected format/source: %+v", got)
+	}
+	if !got.IsStarred || got.GDriveFileID != "gd_audio_1" || got.GDriveCoverID != "gd_cover_1" {
+		t.Fatalf("unexpected starred/gdrive fields: %+v", got)
 	}
 
-	// 4. Update track (sync with Google Drive)
-	t1Updated := *got
-	t1Updated.GDriveFileID = "gdrive_file_999"
-	t1Updated.Title = "Updated Title"
-	if err := s.UpsertTrack(ctx, t1Updated); err != nil {
-		t.Fatalf("failed to update track: %v", err)
+	// Re-upsert with zero/empty fields must not wipe starred or drive IDs.
+	overwrite := makeTrack("tr1", "King Krule", "Baby Blue (Remaster)", domain.ExtMP3, domain.SourceHitmos)
+	overwrite.IsStarred = false
+	if err := repo.UpsertTrack(ctx, overwrite); err != nil {
+		t.Fatalf("second UpsertTrack failed: %v", err)
 	}
 
-	gotUpdated, err := s.GetTrackByID(ctx, t1.ID)
+	got2, err := repo.GetTrackByID(ctx, "tr1")
 	if err != nil {
-		t.Fatalf("failed to get updated track: %v", err)
+		t.Fatalf("GetTrackByID after overwrite failed: %v", err)
 	}
-	if gotUpdated.GDriveFileID != "gdrive_file_999" || gotUpdated.Title != "Updated Title" {
-		t.Fatalf("track update not reflected: got %+v", gotUpdated)
+	if !got2.IsStarred {
+		t.Fatal("expected IsStarred to stay true")
+	}
+	if got2.GDriveFileID != "gd_audio_1" || got2.GDriveCoverID != "gd_cover_1" {
+		t.Fatalf("expected drive IDs preserved, got audio=%q cover=%q", got2.GDriveFileID, got2.GDriveCoverID)
+	}
+	if got2.Title != "Baby Blue (Remaster)" {
+		t.Fatalf("expected title updated, got %q", got2.Title)
 	}
 }
 
-func TestListAllAndUnsyncedTracks(t *testing.T) {
-	s, cleanup := newTestStore(t)
-	defer cleanup()
-
+func TestStarred_And_UnsyncedQueue(t *testing.T) {
 	ctx := context.Background()
+	repo := newTestRepo(t)
 
-	// Initial check: empty list
-	tracks, err := s.ListAllTracks(ctx)
-	if err != nil {
-		t.Fatalf("failed to list all tracks: %v", err)
-	}
-	if len(tracks) != 0 {
-		t.Fatalf("expected 0 tracks, got %d", len(tracks))
-	}
+	t1 := makeTrack("t1", "MF DOOM", "Coffin Nails", domain.ExtMP3, domain.SourceYouTube)
+	t2 := makeTrack("t2", "MF DOOM", "Doomsday", domain.ExtFLAC, domain.SourceDeezer)
+	t2.GDriveFileID = "already_uploaded"
 
-	unsynced, err := s.ListUnsyncedTracks(ctx)
-	if err != nil {
-		t.Fatalf("failed to list unsynced tracks: %v", err)
-	}
-	if len(unsynced) != 0 {
-		t.Fatalf("expected 0 unsynced tracks, got %d", len(unsynced))
-	}
-
-	// Insert synced track
-	tSynced := domain.Track{
-		ID:             "t_synced",
-		Title:          "Synced Track",
-		Artist:         "Artist A",
-		DurationSec:    180,
-		GDriveFileID:   "drive_123",
-		AddedAt:        time.Now().UTC(),
-		SourceProvider: domain.ProviderYouTube,
-	}
-	// Insert unsynced track (empty gdrive_file_id)
-	tUnsynced1 := domain.Track{
-		ID:             "t_unsynced_1",
-		Title:          "Unsynced Track 1",
-		Artist:         "Artist B",
-		DurationSec:    200,
-		GDriveFileID:   "",
-		AddedAt:        time.Now().UTC().Add(time.Second),
-		SourceProvider: domain.ProviderHitmos,
-	}
-	// Insert unsynced track (null gdrive_file_id in SQL terms)
-	tUnsynced2 := domain.Track{
-		ID:             "t_unsynced_2",
-		Title:          "Unsynced Track 2",
-		Artist:         "Artist C",
-		DurationSec:    220,
-		GDriveFileID:   "",
-		AddedAt:        time.Now().UTC().Add(2 * time.Second),
-		SourceProvider: domain.ProviderSoundCloud,
-	}
-
-	_ = s.UpsertTrack(ctx, tSynced)
-	_ = s.UpsertTrack(ctx, tUnsynced1)
-	_ = s.UpsertTrack(ctx, tUnsynced2)
-
-	all, err := s.ListAllTracks(ctx)
-	if err != nil {
-		t.Fatalf("failed to list all tracks: %v", err)
-	}
-	if len(all) != 3 {
-		t.Fatalf("expected 3 tracks, got %d", len(all))
-	}
-
-	unsyncedList, err := s.ListUnsyncedTracks(ctx)
-	if err != nil {
-		t.Fatalf("failed to list unsynced tracks: %v", err)
-	}
-	if len(unsyncedList) != 2 {
-		t.Fatalf("expected 2 unsynced tracks, got %d", len(unsyncedList))
-	}
-	if unsyncedList[0].ID != "t_unsynced_1" || unsyncedList[1].ID != "t_unsynced_2" {
-		t.Fatalf("unexpected unsynced tracks: %+v", unsyncedList)
-	}
-}
-
-func TestEmbeddings(t *testing.T) {
-	s, cleanup := newTestStore(t)
-	defer cleanup()
-
-	ctx := context.Background()
-
-	// 1. Get embedding for non-existent track
-	_, err := s.GetEmbedding(ctx, "non_existent")
-	if !errors.Is(err, domain.ErrTrackNotFound) {
-		t.Fatalf("expected ErrTrackNotFound, got: %v", err)
-	}
-
-	// 2. Foreign key check: Saving embedding for non-existent track should fail
-	emb1 := sampleEmbedding(1.23)
-	err = s.SaveEmbedding(ctx, "non_existent", emb1, "v1")
-	if err == nil {
-		t.Fatalf("expected foreign key failure when saving embedding for missing track")
-	}
-
-	// 3. Create track and save embedding
-	t1 := domain.Track{
-		ID:             "track_emb_1",
-		Title:          "Song",
-		Artist:         "Artist",
-		DurationSec:    180,
-		SourceProvider: domain.ProviderHitmos,
-	}
-	if err := s.UpsertTrack(ctx, t1); err != nil {
-		t.Fatalf("failed to insert track: %v", err)
-	}
-
-	if err := s.SaveEmbedding(ctx, t1.ID, emb1, "clap-v1"); err != nil {
-		t.Fatalf("failed to save embedding: %v", err)
-	}
-
-	// 4. Round-trip verification
-	gotEmb, err := s.GetEmbedding(ctx, t1.ID)
-	if err != nil {
-		t.Fatalf("failed to get embedding: %v", err)
-	}
-	for i := 0; i < domain.EmbeddingDim; i++ {
-		if math.Abs(float64(gotEmb[i]-emb1[i])) > 1e-6 {
-			t.Fatalf("embedding mismatch at index %d: got %f, want %f", i, gotEmb[i], emb1[i])
+	for _, tr := range []domain.Track{t1, t2} {
+		if err := repo.UpsertTrack(ctx, tr); err != nil {
+			t.Fatalf("UpsertTrack %s: %v", tr.ID, err)
 		}
 	}
 
-	// 5. GetAllEmbeddings verification
-	t2 := domain.Track{
-		ID:             "track_emb_2",
-		Title:          "Song 2",
-		Artist:         "Artist 2",
-		DurationSec:    200,
-		SourceProvider: domain.ProviderYouTube,
+	if err := repo.SetTrackStarred(ctx, "t1", true); err != nil {
+		t.Fatalf("SetTrackStarred t1: %v", err)
 	}
-	if err := s.UpsertTrack(ctx, t2); err != nil {
-		t.Fatalf("failed to insert track 2: %v", err)
-	}
-	emb2 := sampleEmbedding(4.56)
-	if err := s.SaveEmbedding(ctx, t2.ID, emb2, "clap-v1"); err != nil {
-		t.Fatalf("failed to save embedding 2: %v", err)
+	if err := repo.SetTrackStarred(ctx, "t2", true); err != nil {
+		t.Fatalf("SetTrackStarred t2: %v", err)
 	}
 
-	allEmbs, err := s.GetAllEmbeddings(ctx)
+	unsynced, err := repo.ListUnsyncedStarredTracks(ctx)
 	if err != nil {
-		t.Fatalf("failed to get all embeddings: %v", err)
+		t.Fatalf("ListUnsyncedStarredTracks: %v", err)
 	}
-	if len(allEmbs) != 2 {
-		t.Fatalf("expected 2 embeddings, got %d", len(allEmbs))
-	}
-	if _, ok := allEmbs[t1.ID]; !ok {
-		t.Fatalf("missing embedding for track 1")
-	}
-	if _, ok := allEmbs[t2.ID]; !ok {
-		t.Fatalf("missing embedding for track 2")
+	if len(unsynced) != 1 || unsynced[0].ID != "t1" {
+		t.Fatalf("expected only [t1] unsynced starred, got %+v", unsynced)
 	}
 
-	// 6. Test Cascade Delete
-	_, err = s.DB().ExecContext(ctx, "DELETE FROM tracks WHERE id = ?", t1.ID)
+	starred, err := repo.ListStarredTracks(ctx)
 	if err != nil {
-		t.Fatalf("failed to delete track: %v", err)
+		t.Fatalf("ListStarredTracks: %v", err)
 	}
-	_, err = s.GetEmbedding(ctx, t1.ID)
-	if !errors.Is(err, domain.ErrTrackNotFound) {
-		t.Fatalf("expected embedding to be deleted on cascade, got err: %v", err)
+	if len(starred) != 2 {
+		t.Fatalf("expected 2 starred tracks, got %d", len(starred))
 	}
 }
 
-func TestInsertPlayEventsIdempotency(t *testing.T) {
-	s, cleanup := newTestStore(t)
-	defer cleanup()
-
+func TestLocalCache_LRU_RespectsPinned(t *testing.T) {
 	ctx := context.Background()
+	repo := newTestRepo(t)
 
 	now := time.Now().UTC()
-	events := []domain.PlayEvent{
-		{
-			EventID:     "evt_001",
-			DeviceID:    "pixel8",
-			TrackID:     "track_a",
-			EventType:   domain.EventFullListen,
-			Weight:      2.0,
-			ListenedSec: 210,
-			OccurredAt:  now.Add(-2 * time.Hour),
-		},
-		{
-			EventID:     "evt_002",
-			DeviceID:    "pixel8",
-			TrackID:     "track_b",
-			EventType:   domain.EventEarlySkip,
-			Weight:      -1.0,
-			ListenedSec: 15,
-			OccurredAt:  now.Add(-1 * time.Hour),
-		},
-		{
-			EventID:     "evt_003",
-			DeviceID:    "desktop",
-			TrackID:     "track_c",
-			EventType:   domain.EventDislike,
-			Weight:      -5.0,
-			ListenedSec: 5,
-			OccurredAt:  now.Add(-30 * time.Minute),
-		},
+	entries := []struct {
+		tr     domain.Track
+		pinned bool
+		size   int64
+		age    time.Duration
+	}{
+		{makeTrack("c1", "A", "1", domain.ExtMP3, domain.SourceHitmos), false, 400, 3 * time.Hour},
+		{makeTrack("c2", "A", "2", domain.ExtMP3, domain.SourceHitmos), false, 400, 2 * time.Hour},
+		{makeTrack("c3", "A", "3", domain.ExtFLAC, domain.SourceManual), true, 400, 1 * time.Hour},
 	}
 
-	// First insert: all 3 should be inserted
-	n, err := s.InsertPlayEvents(ctx, events)
-	if err != nil {
-		t.Fatalf("failed to insert play events: %v", err)
-	}
-	if n != 3 {
-		t.Fatalf("expected 3 inserted events, got %d", n)
-	}
-
-	// Re-insert exact same events: 0 should be inserted (idempotent)
-	n, err = s.InsertPlayEvents(ctx, events)
-	if err != nil {
-		t.Fatalf("failed to re-insert play events: %v", err)
-	}
-	if n != 0 {
-		t.Fatalf("expected 0 inserted events on duplicate batch, got %d", n)
+	for _, item := range entries {
+		item.tr.IsStarred = item.pinned
+		if err := repo.UpsertTrack(ctx, item.tr); err != nil {
+			t.Fatalf("UpsertTrack %s: %v", item.tr.ID, err)
+		}
+		if err := repo.UpsertLocalCache(ctx, domain.LocalCacheEntry{
+			TrackID:        item.tr.ID,
+			LocalPath:      "/cache/" + item.tr.ID + ".mp3",
+			SizeBytes:      item.size,
+			LastAccessedAt: now.Add(-item.age),
+			IsPinned:       item.pinned,
+		}); err != nil {
+			t.Fatalf("UpsertLocalCache %s: %v", item.tr.ID, err)
+		}
 	}
 
-	// Mixed batch: 2 existing + 1 new
-	mixedBatch := []domain.PlayEvent{
-		events[0],
-		events[1],
-		{
-			EventID:     "evt_004",
-			DeviceID:    "pixel8",
-			TrackID:     "track_d",
-			EventType:   domain.EventLike,
-			Weight:      1.0,
-			ListenedSec: 180,
-			OccurredAt:  now,
-		},
-	}
-	n, err = s.InsertPlayEvents(ctx, mixedBatch)
-	if err != nil {
-		t.Fatalf("failed to insert mixed batch: %v", err)
-	}
-	if n != 1 {
-		t.Fatalf("expected 1 new event inserted, got %d", n)
+	// Touch c1 so c2 becomes the oldest unpinned entry.
+	time.Sleep(5 * time.Millisecond)
+	if err := repo.TouchLocalCache(ctx, "c1"); err != nil {
+		t.Fatalf("TouchLocalCache c1: %v", err)
 	}
 
-	// Verify ListPlayEventsSince
-	since := now.Add(-45 * time.Minute).Unix()
-	sinceList, err := s.ListPlayEventsSince(ctx, since)
+	// Total = 1200; limit = 800 -> must evict c2 (400), leaving c1 (400) and pinned c3 (400).
+	removed, err := repo.EvictLRUCache(ctx, 800)
 	if err != nil {
-		t.Fatalf("failed to list play events since: %v", err)
+		t.Fatalf("EvictLRUCache: %v", err)
 	}
-	// evt_003 (-30m) and evt_004 (now) are >= since
-	if len(sinceList) != 2 {
-		t.Fatalf("expected 2 events since %d, got %d", since, len(sinceList))
-	}
-	if sinceList[0].EventID != "evt_003" || sinceList[1].EventID != "evt_004" {
-		t.Fatalf("unexpected order or events: %+v", sinceList)
+	if len(removed) != 1 || removed[0] != "/cache/c2.mp3" {
+		t.Fatalf("expected [/cache/c2.mp3] evicted, got %+v", removed)
 	}
 
-	// Verify GetDislikedTrackIDs
-	disliked, err := s.GetDislikedTrackIDs(ctx)
-	if err != nil {
-		t.Fatalf("failed to get disliked track ids: %v", err)
-	}
-	if len(disliked) != 1 {
-		t.Fatalf("expected 1 disliked track, got %d", len(disliked))
-	}
-	if _, ok := disliked["track_c"]; !ok {
-		t.Fatalf("expected track_c in disliked set")
+	pinned, err := repo.GetLocalCache(ctx, "c3")
+	if err != nil || pinned == nil || !pinned.IsPinned {
+		t.Fatalf("expected c3 to remain pinned, got %+v, err=%v", pinned, err)
 	}
 }
 
-func TestTasteClusters(t *testing.T) {
-	s, cleanup := newTestStore(t)
-	defer cleanup()
-
+func TestPlaylists_And_PlayEvents(t *testing.T) {
 	ctx := context.Background()
-
-	// Initial: empty
-	clusters, err := s.GetTasteClusters(ctx)
-	if err != nil {
-		t.Fatalf("failed to get taste clusters: %v", err)
-	}
-	if len(clusters) != 0 {
-		t.Fatalf("expected 0 clusters, got %d", len(clusters))
-	}
-
-	// Save batch of clusters
-	c1 := domain.TasteCluster{
-		ClusterID:  1,
-		IsNegative: false,
-		Centroid:   sampleEmbedding(0.1),
-		TrackCount: 15,
-		UpdatedAt:  time.Now().UTC().Truncate(time.Millisecond),
-	}
-	c2 := domain.TasteCluster{
-		ClusterID:  99,
-		IsNegative: true,
-		Centroid:   sampleEmbedding(0.9),
-		TrackCount: 3,
-		UpdatedAt:  time.Now().UTC().Truncate(time.Millisecond),
-	}
-
-	if err := s.SaveTasteClusters(ctx, []domain.TasteCluster{c1, c2}); err != nil {
-		t.Fatalf("failed to save taste clusters: %v", err)
-	}
-
-	gotClusters, err := s.GetTasteClusters(ctx)
-	if err != nil {
-		t.Fatalf("failed to get taste clusters: %v", err)
-	}
-	if len(gotClusters) != 2 {
-		t.Fatalf("expected 2 clusters, got %d", len(gotClusters))
-	}
-	if gotClusters[0].ClusterID != 1 || gotClusters[0].IsNegative != false || gotClusters[0].TrackCount != 15 {
-		t.Fatalf("cluster 1 mismatch: %+v", gotClusters[0])
-	}
-	if gotClusters[1].ClusterID != 99 || gotClusters[1].IsNegative != true || gotClusters[1].TrackCount != 3 {
-		t.Fatalf("cluster 99 mismatch: %+v", gotClusters[1])
-	}
-
-	// Verify replacement on new SaveTasteClusters call
-	c3 := domain.TasteCluster{
-		ClusterID:  2,
-		IsNegative: false,
-		Centroid:   sampleEmbedding(0.5),
-		TrackCount: 40,
-		UpdatedAt:  time.Now().UTC().Truncate(time.Millisecond),
-	}
-	if err := s.SaveTasteClusters(ctx, []domain.TasteCluster{c3}); err != nil {
-		t.Fatalf("failed to replace taste clusters: %v", err)
-	}
-
-	replaced, err := s.GetTasteClusters(ctx)
-	if err != nil {
-		t.Fatalf("failed to get taste clusters: %v", err)
-	}
-	if len(replaced) != 1 || replaced[0].ClusterID != 2 {
-		t.Fatalf("expected exactly cluster 2 after replacement, got %+v", replaced)
-	}
-}
-
-func TestPlaylists(t *testing.T) {
-	s, cleanup := newTestStore(t)
-	defer cleanup()
-
-	ctx := context.Background()
-
-	// Initial empty list
-	playlists, err := s.ListPlaylists(ctx)
-	if err != nil {
-		t.Fatalf("failed to list playlists: %v", err)
-	}
-	if len(playlists) != 0 {
-		t.Fatalf("expected 0 playlists, got %d", len(playlists))
-	}
+	repo := newTestRepo(t)
 
 	pl := domain.Playlist{
-		ID:        "pl_favorites",
-		Name:      "Favorites",
-		TrackIDs:  []string{"t1", "t2", "t3"},
-		UpdatedAt: time.Now().UTC().Truncate(time.Millisecond),
+		ID:       "pl_1",
+		Name:     "Late Night",
+		Comment:  "Curated",
+		TrackIDs: []string{"t1", "t2"},
+	}
+	if err := repo.UpsertPlaylist(ctx, pl); err != nil {
+		t.Fatalf("UpsertPlaylist: %v", err)
+	}
+	list, err := repo.ListPlaylists(ctx)
+	if err != nil || len(list) != 1 || len(list[0].TrackIDs) != 2 {
+		t.Fatalf("unexpected playlists: %+v, err=%v", list, err)
 	}
 
-	if err := s.UpsertPlaylist(ctx, pl); err != nil {
-		t.Fatalf("failed to upsert playlist: %v", err)
+	now := time.Now().UTC()
+	evs := []domain.PlayEvent{
+		{EventID: "e1", DeviceID: "pc", TrackID: "t1", EventType: domain.EventFullListen, ListenedSec: 180, OccurredAt: now.Add(-10 * time.Minute)},
+		{EventID: "e1", DeviceID: "pc", TrackID: "t1", EventType: domain.EventFullListen, ListenedSec: 180, OccurredAt: now.Add(-10 * time.Minute)},
+		{EventID: "e2", DeviceID: "phone", TrackID: "t2", EventType: domain.EventLike, ListenedSec: 90, OccurredAt: now},
+	}
+	inserted, err := repo.InsertPlayEvents(ctx, evs)
+	if err != nil || inserted != 2 {
+		t.Fatalf("expected 2 inserted events, got %d, err=%v", inserted, err)
 	}
 
-	gotList, err := s.ListPlaylists(ctx)
-	if err != nil {
-		t.Fatalf("failed to list playlists: %v", err)
-	}
-	if len(gotList) != 1 {
-		t.Fatalf("expected 1 playlist, got %d", len(gotList))
-	}
-	if gotList[0].ID != pl.ID || gotList[0].Name != pl.Name || len(gotList[0].TrackIDs) != 3 {
-		t.Fatalf("playlist mismatch: %+v", gotList[0])
-	}
-	if gotList[0].TrackIDs[0] != "t1" || gotList[0].TrackIDs[1] != "t2" || gotList[0].TrackIDs[2] != "t3" {
-		t.Fatalf("track ids mismatch: %+v", gotList[0].TrackIDs)
-	}
-
-	// Update playlist
-	pl.TrackIDs = append(pl.TrackIDs, "t4")
-	pl.Name = "My Favorites"
-	if err := s.UpsertPlaylist(ctx, pl); err != nil {
-		t.Fatalf("failed to update playlist: %v", err)
-	}
-
-	updatedList, err := s.ListPlaylists(ctx)
-	if err != nil {
-		t.Fatalf("failed to list playlists: %v", err)
-	}
-	if len(updatedList) != 1 {
-		t.Fatalf("expected 1 playlist, got %d", len(updatedList))
-	}
-	if updatedList[0].Name != "My Favorites" || len(updatedList[0].TrackIDs) != 4 {
-		t.Fatalf("updated playlist mismatch: %+v", updatedList[0])
+	since, err := repo.ListPlayEventsSince(ctx, now.Add(-1*time.Minute).Unix())
+	if err != nil || len(since) != 1 || since[0].EventID != "e2" {
+		t.Fatalf("unexpected events since: %+v, err=%v", since, err)
 	}
 }

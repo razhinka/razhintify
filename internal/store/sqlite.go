@@ -14,22 +14,20 @@ import (
 	"razhintify/internal/domain"
 )
 
-// SQLiteRepository implements domain.StorageRepository using SQLite.
+// SQLiteRepository implements domain.StorageRepository backed by SQLite.
 type SQLiteRepository struct {
 	db *sql.DB
 }
 
 var _ domain.StorageRepository = (*SQLiteRepository)(nil)
 
-// New initializes an SQLite database with WAL and foreign keys enabled, executes migrations,
-// and returns a new StorageRepository instance.
+// New opens a SQLite database (or ":memory:"), enables WAL and foreign keys, and runs migrations.
 func New(dsn string) (*SQLiteRepository, error) {
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("store: open sqlite: %w", err)
 	}
 
-	// For in-memory databases, enforce single open connection so data/schema persist across operations.
 	if strings.Contains(dsn, ":memory:") || strings.Contains(dsn, "mode=memory") {
 		db.SetMaxOpenConns(1)
 	}
@@ -38,79 +36,123 @@ func New(dsn string) (*SQLiteRepository, error) {
 	defer cancel()
 
 	if _, err := db.ExecContext(ctx, "PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;"); err != nil {
-		db.Close()
+		_ = db.Close()
 		return nil, fmt.Errorf("store: set pragmas: %w", err)
 	}
 
 	if err := RunMigrations(ctx, db); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("store: run migrations: %w", err)
+		_ = db.Close()
+		return nil, err
 	}
 
 	return &SQLiteRepository{db: db}, nil
 }
 
-// DB returns the underlying sql.DB instance.
+// DB exposes the underlying *sql.DB handle.
 func (r *SQLiteRepository) DB() *sql.DB {
 	return r.db
 }
 
-// Close closes the SQLite database connection.
+// Close closes the database connection.
 func (r *SQLiteRepository) Close() error {
 	return r.db.Close()
 }
 
-// ============================================================================
-// Tracks
-// ============================================================================
+func formatTS(t time.Time) string {
+	if t.IsZero() {
+		t = time.Now().UTC()
+	}
+	return t.UTC().Format(time.RFC3339Nano)
+}
 
-// UpsertTrack inserts or updates a track record.
+func parseTS(s string) time.Time {
+	if s == "" {
+		return time.Time{}
+	}
+	if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
+		return t.UTC()
+	}
+	if t, err := time.Parse(time.RFC3339, s); err == nil {
+		return t.UTC()
+	}
+	return time.Time{}
+}
+
+func boolToInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// ── Tracks ───────────────────────────────────────────────────────────────────
+
 func (r *SQLiteRepository) UpsertTrack(ctx context.Context, track domain.Track) error {
+	now := time.Now().UTC()
 	addedAt := track.AddedAt
 	if addedAt.IsZero() {
-		addedAt = time.Now().UTC()
+		addedAt = now
+	}
+	updatedAt := track.UpdatedAt
+	if updatedAt.IsZero() {
+		updatedAt = now
 	}
 
-	isExplicit := 0
-	if track.IsExplicit {
-		isExplicit = 1
+	ext := domain.NormalizeExt(string(track.FileExt))
+	mime := track.MimeType
+	if mime == "" {
+		mime = ext.MimeType()
 	}
 
-	query := `
+	sourceType := track.SourceType
+	if sourceType == "" {
+		sourceType = domain.SourceManual
+	}
+
+	const q = `
 INSERT INTO tracks (
-    id, title, artist, album, duration_sec, is_explicit,
-    uncensored_confidence, source_provider, source_url,
-    gdrive_file_id, gdrive_cover_id, file_size_bytes, added_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    id, title, artist, album, track_number, duration_sec,
+    file_ext, mime_type, file_size_bytes,
+    source_type, source_url, cover_url,
+    gdrive_file_id, gdrive_cover_id, is_starred,
+    added_at, updated_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET
     title = excluded.title,
     artist = excluded.artist,
     album = excluded.album,
-    duration_sec = excluded.duration_sec,
-    is_explicit = excluded.is_explicit,
-    uncensored_confidence = excluded.uncensored_confidence,
-    source_provider = excluded.source_provider,
-    source_url = excluded.source_url,
-    gdrive_file_id = excluded.gdrive_file_id,
-    gdrive_cover_id = excluded.gdrive_cover_id,
-    file_size_bytes = excluded.file_size_bytes,
-    added_at = excluded.added_at;
+    track_number = excluded.track_number,
+    duration_sec = CASE WHEN excluded.duration_sec > 0 THEN excluded.duration_sec ELSE tracks.duration_sec END,
+    file_ext = CASE WHEN excluded.file_ext != '' THEN excluded.file_ext ELSE tracks.file_ext END,
+    mime_type = CASE WHEN excluded.mime_type != '' THEN excluded.mime_type ELSE tracks.mime_type END,
+    file_size_bytes = CASE WHEN excluded.file_size_bytes > 0 THEN excluded.file_size_bytes ELSE tracks.file_size_bytes END,
+    source_type = CASE WHEN excluded.source_type != '' THEN excluded.source_type ELSE tracks.source_type END,
+    source_url = COALESCE(NULLIF(excluded.source_url, ''), tracks.source_url),
+    cover_url = COALESCE(NULLIF(excluded.cover_url, ''), tracks.cover_url),
+    gdrive_file_id = COALESCE(NULLIF(excluded.gdrive_file_id, ''), tracks.gdrive_file_id),
+    gdrive_cover_id = COALESCE(NULLIF(excluded.gdrive_cover_id, ''), tracks.gdrive_cover_id),
+    is_starred = MAX(tracks.is_starred, excluded.is_starred),
+    added_at = tracks.added_at,
+    updated_at = excluded.updated_at;
 `
-
-	_, err := r.db.ExecContext(ctx, query,
+	_, err := r.db.ExecContext(ctx, q,
 		track.ID,
 		track.Title,
 		track.Artist,
 		track.Album,
+		track.TrackNumber,
 		track.DurationSec,
-		isExplicit,
-		track.UncensoredConfidence,
-		string(track.SourceProvider),
+		string(ext),
+		mime,
+		track.FileSizeBytes,
+		string(sourceType),
 		track.SourceURL,
+		track.CoverURL,
 		track.GDriveFileID,
 		track.GDriveCoverID,
-		track.FileSizeBytes,
-		addedAt,
+		boolToInt(track.IsStarred),
+		formatTS(addedAt),
+		formatTS(updatedAt),
 	)
 	if err != nil {
 		return fmt.Errorf("store: upsert track %q: %w", track.ID, err)
@@ -118,85 +160,102 @@ ON CONFLICT(id) DO UPDATE SET
 	return nil
 }
 
-// GetTrackByID retrieves a track by its deterministic track_id.
 func (r *SQLiteRepository) GetTrackByID(ctx context.Context, trackID string) (*domain.Track, error) {
-	query := `
-SELECT id, title, artist, album, duration_sec, is_explicit,
-       uncensored_confidence, source_provider, source_url,
-       gdrive_file_id, gdrive_cover_id, file_size_bytes, added_at
+	const q = `
+SELECT id, title, artist, album, track_number, duration_sec,
+       file_ext, mime_type, file_size_bytes,
+       source_type, source_url, cover_url,
+       gdrive_file_id, gdrive_cover_id, is_starred,
+       added_at, updated_at
 FROM tracks
 WHERE id = ?;
 `
-
-	var (
-		t             domain.Track
-		isExplicit    int
-		sourceProv    string
-		album         sql.NullString
-		sourceURL     sql.NullString
-		gdriveFileID  sql.NullString
-		gdriveCoverID sql.NullString
-		fileSizeBytes sql.NullInt64
-		addedAt       time.Time
-	)
-
-	err := r.db.QueryRowContext(ctx, query, trackID).Scan(
-		&t.ID,
-		&t.Title,
-		&t.Artist,
-		&album,
-		&t.DurationSec,
-		&isExplicit,
-		&t.UncensoredConfidence,
-		&sourceProv,
-		&sourceURL,
-		&gdriveFileID,
-		&gdriveCoverID,
-		&fileSizeBytes,
-		&addedAt,
-	)
+	row := r.db.QueryRowContext(ctx, q, trackID)
+	t, err := scanTrack(row)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, domain.ErrTrackNotFound
 		}
 		return nil, fmt.Errorf("store: get track %q: %w", trackID, err)
 	}
-
-	t.IsExplicit = isExplicit != 0
-	t.SourceProvider = domain.SourceProviderType(sourceProv)
-	t.Album = album.String
-	t.SourceURL = sourceURL.String
-	t.GDriveFileID = gdriveFileID.String
-	t.GDriveCoverID = gdriveCoverID.String
-	t.FileSizeBytes = fileSizeBytes.Int64
-	t.AddedAt = addedAt
-
 	return &t, nil
 }
 
-// ListAllTracks retrieves all tracks ordered by addition timestamp.
 func (r *SQLiteRepository) ListAllTracks(ctx context.Context) ([]domain.Track, error) {
-	query := `
-SELECT id, title, artist, album, duration_sec, is_explicit,
-       uncensored_confidence, source_provider, source_url,
-       gdrive_file_id, gdrive_cover_id, file_size_bytes, added_at
+	const q = `
+SELECT id, title, artist, album, track_number, duration_sec,
+       file_ext, mime_type, file_size_bytes,
+       source_type, source_url, cover_url,
+       gdrive_file_id, gdrive_cover_id, is_starred,
+       added_at, updated_at
 FROM tracks
 ORDER BY added_at ASC, id ASC;
 `
-	return r.queryTracks(ctx, query)
+	return r.queryTracks(ctx, q)
 }
 
-// ListUnsyncedTracks returns tracks where gdrive_file_id = '' OR gdrive_file_id IS NULL.
-func (r *SQLiteRepository) ListUnsyncedTracks(ctx context.Context) ([]domain.Track, error) {
-	query := `
-SELECT id, title, artist, album, duration_sec, is_explicit,
-       uncensored_confidence, source_provider, source_url,
-       gdrive_file_id, gdrive_cover_id, file_size_bytes, added_at
+func (r *SQLiteRepository) ListUnsyncedStarredTracks(ctx context.Context) ([]domain.Track, error) {
+	const q = `
+SELECT id, title, artist, album, track_number, duration_sec,
+       file_ext, mime_type, file_size_bytes,
+       source_type, source_url, cover_url,
+       gdrive_file_id, gdrive_cover_id, is_starred,
+       added_at, updated_at
 FROM tracks
-WHERE gdrive_file_id IS NULL OR gdrive_file_id = ''
+WHERE is_starred = 1 AND (gdrive_file_id = '' OR gdrive_file_id IS NULL)
 ORDER BY added_at ASC, id ASC;
 `
-	return r.queryTracks(ctx, query)
+	return r.queryTracks(ctx, q)
+}
+
+func (r *SQLiteRepository) DeleteTrack(ctx context.Context, trackID string) error {
+	if _, err := r.db.ExecContext(ctx, `DELETE FROM tracks WHERE id = ?;`, trackID); err != nil {
+		return fmt.Errorf("store: delete track %q: %w", trackID, err)
+	}
+	return nil
+}
+
+type rowScanner interface {
+	Scan(dest ...any) error
+}
+
+func scanTrack(s rowScanner) (domain.Track, error) {
+	var (
+		t          domain.Track
+		fileExt    string
+		sourceType string
+		isStarred  int
+		addedAt    string
+		updatedAt  string
+	)
+	err := s.Scan(
+		&t.ID,
+		&t.Title,
+		&t.Artist,
+		&t.Album,
+		&t.TrackNumber,
+		&t.DurationSec,
+		&fileExt,
+		&t.MimeType,
+		&t.FileSizeBytes,
+		&sourceType,
+		&t.SourceURL,
+		&t.CoverURL,
+		&t.GDriveFileID,
+		&t.GDriveCoverID,
+		&isStarred,
+		&addedAt,
+		&updatedAt,
+	)
+	if err != nil {
+		return domain.Track{}, err
+	}
+	t.FileExt = domain.FileExt(fileExt)
+	t.SourceType = domain.SourceType(sourceType)
+	t.IsStarred = isStarred != 0
+	t.AddedAt = parseTS(addedAt)
+	t.UpdatedAt = parseTS(updatedAt)
+	return t, nil
 }
 
 func (r *SQLiteRepository) queryTracks(ctx context.Context, query string, args ...any) ([]domain.Track, error) {
@@ -206,137 +265,267 @@ func (r *SQLiteRepository) queryTracks(ctx context.Context, query string, args .
 	}
 	defer rows.Close()
 
-	tracks := make([]domain.Track, 0)
+	out := make([]domain.Track, 0)
 	for rows.Next() {
-		var (
-			t             domain.Track
-			isExplicit    int
-			sourceProv    string
-			album         sql.NullString
-			sourceURL     sql.NullString
-			gdriveFileID  sql.NullString
-			gdriveCoverID sql.NullString
-			fileSizeBytes sql.NullInt64
-			addedAt       time.Time
-		)
-
-		if err := rows.Scan(
-			&t.ID,
-			&t.Title,
-			&t.Artist,
-			&album,
-			&t.DurationSec,
-			&isExplicit,
-			&t.UncensoredConfidence,
-			&sourceProv,
-			&sourceURL,
-			&gdriveFileID,
-			&gdriveCoverID,
-			&fileSizeBytes,
-			&addedAt,
-		); err != nil {
+		t, err := scanTrack(rows)
+		if err != nil {
 			return nil, fmt.Errorf("store: scan track: %w", err)
 		}
-
-		t.IsExplicit = isExplicit != 0
-		t.SourceProvider = domain.SourceProviderType(sourceProv)
-		t.Album = album.String
-		t.SourceURL = sourceURL.String
-		t.GDriveFileID = gdriveFileID.String
-		t.GDriveCoverID = gdriveCoverID.String
-		t.FileSizeBytes = fileSizeBytes.Int64
-		t.AddedAt = addedAt
-
-		tracks = append(tracks, t)
+		out = append(out, t)
 	}
-
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("store: tracks rows iteration: %w", err)
+		return nil, fmt.Errorf("store: iterate tracks: %w", err)
 	}
-
-	return tracks, nil
+	return out, nil
 }
 
-// ============================================================================
-// Embeddings
-// ============================================================================
+// ── Starred ──────────────────────────────────────────────────────────────────
 
-// SaveEmbedding stores or updates the 512-d embedding vector for a given track.
-func (r *SQLiteRepository) SaveEmbedding(ctx context.Context, trackID string, emb domain.Embedding, modelVersion string) error {
-	blob := emb.ToBytes()
-	query := `
-INSERT INTO track_embeddings (track_id, embedding, model_version)
-VALUES (?, ?, ?)
-ON CONFLICT(track_id) DO UPDATE SET
-    embedding = excluded.embedding,
-    model_version = excluded.model_version;
-`
-	_, err := r.db.ExecContext(ctx, query, trackID, blob, modelVersion)
-	if err != nil {
-		return fmt.Errorf("store: save embedding for track %q: %w", trackID, err)
+func (r *SQLiteRepository) SetTrackStarred(ctx context.Context, trackID string, starred bool) error {
+	val := boolToInt(starred)
+	now := formatTS(time.Now().UTC())
+
+	if _, err := r.db.ExecContext(ctx,
+		`UPDATE tracks SET is_starred = ?, updated_at = ? WHERE id = ?;`,
+		val, now, trackID,
+	); err != nil {
+		return fmt.Errorf("store: set starred %q: %w", trackID, err)
+	}
+
+	if _, err := r.db.ExecContext(ctx,
+		`UPDATE local_cache SET is_pinned = ? WHERE track_id = ?;`,
+		val, trackID,
+	); err != nil {
+		return fmt.Errorf("store: sync cache pin %q: %w", trackID, err)
 	}
 	return nil
 }
 
-// GetEmbedding retrieves the 512-d embedding vector for a given track.
-func (r *SQLiteRepository) GetEmbedding(ctx context.Context, trackID string) (*domain.Embedding, error) {
-	query := `SELECT embedding FROM track_embeddings WHERE track_id = ?;`
-	var blob []byte
-
-	err := r.db.QueryRowContext(ctx, query, trackID).Scan(&blob)
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, domain.ErrTrackNotFound
-		}
-		return nil, fmt.Errorf("store: get embedding for track %q: %w", trackID, err)
-	}
-
-	emb, err := domain.EmbeddingFromBytes(blob)
-	if err != nil {
-		return nil, fmt.Errorf("store: parse embedding for track %q: %w", trackID, err)
-	}
-
-	return &emb, nil
+func (r *SQLiteRepository) ListStarredTracks(ctx context.Context) ([]domain.Track, error) {
+	const q = `
+SELECT id, title, artist, album, track_number, duration_sec,
+       file_ext, mime_type, file_size_bytes,
+       source_type, source_url, cover_url,
+       gdrive_file_id, gdrive_cover_id, is_starred,
+       added_at, updated_at
+FROM tracks
+WHERE is_starred = 1
+ORDER BY updated_at DESC, id ASC;
+`
+	return r.queryTracks(ctx, q)
 }
 
-// GetAllEmbeddings retrieves all stored track embeddings mapped by track_id.
-func (r *SQLiteRepository) GetAllEmbeddings(ctx context.Context) (map[string]domain.Embedding, error) {
-	query := `SELECT track_id, embedding FROM track_embeddings;`
-	rows, err := r.db.QueryContext(ctx, query)
+// ── Local Cache (LRU) ────────────────────────────────────────────────────────
+
+func (r *SQLiteRepository) UpsertLocalCache(ctx context.Context, entry domain.LocalCacheEntry) error {
+	pinned := entry.IsPinned
+	if !pinned {
+		var starred int
+		err := r.db.QueryRowContext(ctx, `SELECT is_starred FROM tracks WHERE id = ?;`, entry.TrackID).Scan(&starred)
+		if err == nil && starred != 0 {
+			pinned = true
+		}
+	}
+
+	const q = `
+INSERT INTO local_cache (track_id, local_path, size_bytes, last_accessed_at, is_pinned)
+VALUES (?, ?, ?, ?, ?)
+ON CONFLICT(track_id) DO UPDATE SET
+    local_path = excluded.local_path,
+    size_bytes = excluded.size_bytes,
+    last_accessed_at = excluded.last_accessed_at,
+    is_pinned = MAX(local_cache.is_pinned, excluded.is_pinned);
+`
+	_, err := r.db.ExecContext(ctx, q,
+		entry.TrackID,
+		entry.LocalPath,
+		entry.SizeBytes,
+		formatTS(entry.LastAccessedAt),
+		boolToInt(pinned),
+	)
 	if err != nil {
-		return nil, fmt.Errorf("store: get all embeddings: %w", err)
+		return fmt.Errorf("store: upsert local cache %q: %w", entry.TrackID, err)
+	}
+	return nil
+}
+
+func (r *SQLiteRepository) TouchLocalCache(ctx context.Context, trackID string) error {
+	_, err := r.db.ExecContext(ctx,
+		`UPDATE local_cache SET last_accessed_at = ? WHERE track_id = ?;`,
+		formatTS(time.Now().UTC()), trackID,
+	)
+	if err != nil {
+		return fmt.Errorf("store: touch local cache %q: %w", trackID, err)
+	}
+	return nil
+}
+
+func (r *SQLiteRepository) GetLocalCache(ctx context.Context, trackID string) (*domain.LocalCacheEntry, error) {
+	const q = `
+SELECT track_id, local_path, size_bytes, last_accessed_at, is_pinned
+FROM local_cache
+WHERE track_id = ?;
+`
+	var (
+		e        domain.LocalCacheEntry
+		accessed string
+		isPinned int
+	)
+	err := r.db.QueryRowContext(ctx, q, trackID).Scan(
+		&e.TrackID, &e.LocalPath, &e.SizeBytes, &accessed, &isPinned,
+	)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("store: get local cache %q: %w", trackID, err)
+	}
+	e.LastAccessedAt = parseTS(accessed)
+	e.IsPinned = isPinned != 0
+	return &e, nil
+}
+
+func (r *SQLiteRepository) EvictLRUCache(ctx context.Context, maxBytes int64) ([]string, error) {
+	if maxBytes < 0 {
+		maxBytes = 0
+	}
+
+	var total sql.NullInt64
+	if err := r.db.QueryRowContext(ctx, `SELECT SUM(size_bytes) FROM local_cache;`).Scan(&total); err != nil {
+		return nil, fmt.Errorf("store: cache sum: %w", err)
+	}
+	current := total.Int64
+	if current <= maxBytes {
+		return nil, nil
+	}
+
+	rows, err := r.db.QueryContext(ctx, `
+SELECT track_id, local_path, size_bytes
+FROM local_cache
+WHERE is_pinned = 0
+ORDER BY last_accessed_at ASC, track_id ASC;
+`)
+	if err != nil {
+		return nil, fmt.Errorf("store: query lru candidates: %w", err)
 	}
 	defer rows.Close()
 
-	res := make(map[string]domain.Embedding)
+	type item struct {
+		id   string
+		path string
+		size int64
+	}
+	var items []item
 	for rows.Next() {
-		var (
-			trackID string
-			blob    []byte
-		)
-		if err := rows.Scan(&trackID, &blob); err != nil {
-			return nil, fmt.Errorf("store: scan embedding: %w", err)
+		var it item
+		if err := rows.Scan(&it.id, &it.path, &it.size); err != nil {
+			return nil, fmt.Errorf("store: scan lru candidate: %w", err)
 		}
-		emb, err := domain.EmbeddingFromBytes(blob)
-		if err != nil {
-			return nil, fmt.Errorf("store: parse embedding for track %q: %w", trackID, err)
-		}
-		res[trackID] = emb
+		items = append(items, it)
 	}
-
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("store: embeddings rows iteration: %w", err)
+		return nil, fmt.Errorf("store: iterate lru candidates: %w", err)
 	}
 
-	return res, nil
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("store: begin lru tx: %w", err)
+	}
+	defer tx.Rollback()
+
+	var removed []string
+	for _, it := range items {
+		if current <= maxBytes {
+			break
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM local_cache WHERE track_id = ?;`, it.id); err != nil {
+			return nil, fmt.Errorf("store: delete lru entry %q: %w", it.id, err)
+		}
+		removed = append(removed, it.path)
+		current -= it.size
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("store: commit lru tx: %w", err)
+	}
+	return removed, nil
 }
 
-// ============================================================================
-// Play Events
-// ============================================================================
+// ── Playlists ────────────────────────────────────────────────────────────────
 
-// InsertPlayEvents idempotently inserts play events in a single transaction.
-// Duplicate event_id occurrences are ignored, returning the exact number of new events inserted.
+func (r *SQLiteRepository) UpsertPlaylist(ctx context.Context, pl domain.Playlist) error {
+	ids := pl.TrackIDs
+	if ids == nil {
+		ids = []string{}
+	}
+	raw, err := json.Marshal(ids)
+	if err != nil {
+		return fmt.Errorf("store: marshal playlist %q: %w", pl.ID, err)
+	}
+	updatedAt := pl.UpdatedAt
+	if updatedAt.IsZero() {
+		updatedAt = time.Now().UTC()
+	}
+
+	const q = `
+INSERT INTO playlists (id, name, comment, track_ids_json, updated_at)
+VALUES (?, ?, ?, ?, ?)
+ON CONFLICT(id) DO UPDATE SET
+    name = excluded.name,
+    comment = excluded.comment,
+    track_ids_json = excluded.track_ids_json,
+    updated_at = excluded.updated_at;
+`
+	if _, err := r.db.ExecContext(ctx, q, pl.ID, pl.Name, pl.Comment, string(raw), formatTS(updatedAt)); err != nil {
+		return fmt.Errorf("store: upsert playlist %q: %w", pl.ID, err)
+	}
+	return nil
+}
+
+func (r *SQLiteRepository) ListPlaylists(ctx context.Context) ([]domain.Playlist, error) {
+	const q = `SELECT id, name, comment, track_ids_json, updated_at FROM playlists ORDER BY name ASC, id ASC;`
+	rows, err := r.db.QueryContext(ctx, q)
+	if err != nil {
+		return nil, fmt.Errorf("store: query playlists: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]domain.Playlist, 0)
+	for rows.Next() {
+		var (
+			pl      domain.Playlist
+			idsJSON string
+			updated string
+		)
+		if err := rows.Scan(&pl.ID, &pl.Name, &pl.Comment, &idsJSON, &updated); err != nil {
+			return nil, fmt.Errorf("store: scan playlist: %w", err)
+		}
+		pl.UpdatedAt = parseTS(updated)
+		if idsJSON != "" {
+			if err := json.Unmarshal([]byte(idsJSON), &pl.TrackIDs); err != nil {
+				return nil, fmt.Errorf("store: unmarshal playlist tracks %q: %w", pl.ID, err)
+			}
+		}
+		if pl.TrackIDs == nil {
+			pl.TrackIDs = []string{}
+		}
+		out = append(out, pl)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: iterate playlists: %w", err)
+	}
+	return out, nil
+}
+
+func (r *SQLiteRepository) DeletePlaylist(ctx context.Context, playlistID string) error {
+	if _, err := r.db.ExecContext(ctx, `DELETE FROM playlists WHERE id = ?;`, playlistID); err != nil {
+		return fmt.Errorf("store: delete playlist %q: %w", playlistID, err)
+	}
+	return nil
+}
+
+// ── Play Events ──────────────────────────────────────────────────────────────
+
 func (r *SQLiteRepository) InsertPlayEvents(ctx context.Context, events []domain.PlayEvent) (int, error) {
 	if len(events) == 0 {
 		return 0, nil
@@ -344,308 +533,75 @@ func (r *SQLiteRepository) InsertPlayEvents(ctx context.Context, events []domain
 
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
-		return 0, fmt.Errorf("store: begin tx for play events: %w", err)
+		return 0, fmt.Errorf("store: begin events tx: %w", err)
 	}
 	defer tx.Rollback()
 
 	stmt, err := tx.PrepareContext(ctx, `
-INSERT OR IGNORE INTO play_events (
-    event_id, device_id, track_id, event_type, weight, listened_sec, occurred_at
-) VALUES (?, ?, ?, ?, ?, ?, ?);
+INSERT OR IGNORE INTO play_events (event_id, device_id, track_id, event_type, weight, listened_sec, occurred_at)
+VALUES (?, ?, ?, ?, ?, ?, ?);
 `)
 	if err != nil {
-		return 0, fmt.Errorf("store: prepare insert play event: %w", err)
+		return 0, fmt.Errorf("store: prepare event insert: %w", err)
 	}
 	defer stmt.Close()
 
-	var insertedCount int
-	for _, event := range events {
-		weight := event.Weight
-		if weight == 0 {
-			weight = event.EventType.DefaultWeight()
+	inserted := 0
+	for _, ev := range events {
+		w := ev.Weight
+		if w == 0 {
+			w = ev.EventType.DefaultWeight()
 		}
-
-		occurredAt := event.OccurredAt.Unix()
-		if event.OccurredAt.IsZero() {
-			occurredAt = time.Now().UTC().Unix()
+		ts := ev.OccurredAt.UTC().Unix()
+		if ev.OccurredAt.IsZero() {
+			ts = time.Now().UTC().Unix()
 		}
-
-		res, err := stmt.ExecContext(ctx,
-			event.EventID,
-			event.DeviceID,
-			event.TrackID,
-			string(event.EventType),
-			weight,
-			event.ListenedSec,
-			occurredAt,
-		)
+		res, err := stmt.ExecContext(ctx, ev.EventID, ev.DeviceID, ev.TrackID, string(ev.EventType), w, ev.ListenedSec, ts)
 		if err != nil {
-			return 0, fmt.Errorf("store: insert play event %q: %w", event.EventID, err)
+			return 0, fmt.Errorf("store: insert event %q: %w", ev.EventID, err)
 		}
-
-		rowsAffected, err := res.RowsAffected()
+		n, err := res.RowsAffected()
 		if err != nil {
-			return 0, fmt.Errorf("store: check rows affected for play event %q: %w", event.EventID, err)
+			return 0, fmt.Errorf("store: rows affected %q: %w", ev.EventID, err)
 		}
-		insertedCount += int(rowsAffected)
+		inserted += int(n)
 	}
 
 	if err := tx.Commit(); err != nil {
-		return 0, fmt.Errorf("store: commit play events: %w", err)
+		return 0, fmt.Errorf("store: commit events tx: %w", err)
 	}
-
-	return insertedCount, nil
+	return inserted, nil
 }
 
-// ListPlayEventsSince returns play events that occurred at or after sinceUnix.
 func (r *SQLiteRepository) ListPlayEventsSince(ctx context.Context, sinceUnix int64) ([]domain.PlayEvent, error) {
-	query := `
+	const q = `
 SELECT event_id, device_id, track_id, event_type, weight, listened_sec, occurred_at
 FROM play_events
 WHERE occurred_at >= ?
-ORDER BY occurred_at ASC;
+ORDER BY occurred_at ASC, event_id ASC;
 `
-	rows, err := r.db.QueryContext(ctx, query, sinceUnix)
+	rows, err := r.db.QueryContext(ctx, q, sinceUnix)
 	if err != nil {
-		return nil, fmt.Errorf("store: query play events: %w", err)
+		return nil, fmt.Errorf("store: query events: %w", err)
 	}
 	defer rows.Close()
 
-	events := make([]domain.PlayEvent, 0)
+	out := make([]domain.PlayEvent, 0)
 	for rows.Next() {
 		var (
-			event          domain.PlayEvent
-			eventTypeStr   string
-			occurredAtUnix int64
+			ev     domain.PlayEvent
+			et     string
+			occSec int64
 		)
-		if err := rows.Scan(
-			&event.EventID,
-			&event.DeviceID,
-			&event.TrackID,
-			&eventTypeStr,
-			&event.Weight,
-			&event.ListenedSec,
-			&occurredAtUnix,
-		); err != nil {
-			return nil, fmt.Errorf("store: scan play event: %w", err)
+		if err := rows.Scan(&ev.EventID, &ev.DeviceID, &ev.TrackID, &et, &ev.Weight, &ev.ListenedSec, &occSec); err != nil {
+			return nil, fmt.Errorf("store: scan event: %w", err)
 		}
-		event.EventType = domain.EventType(eventTypeStr)
-		event.OccurredAt = time.Unix(occurredAtUnix, 0).UTC()
-		events = append(events, event)
+		ev.EventType = domain.EventType(et)
+		ev.OccurredAt = time.Unix(occSec, 0).UTC()
+		out = append(out, ev)
 	}
-
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("store: play events rows iteration: %w", err)
+		return nil, fmt.Errorf("store: iterate events: %w", err)
 	}
-
-	return events, nil
-}
-
-// GetDislikedTrackIDs returns a set of unique track IDs with a 'dislike' event.
-func (r *SQLiteRepository) GetDislikedTrackIDs(ctx context.Context) (map[string]struct{}, error) {
-	query := `
-SELECT DISTINCT track_id
-FROM play_events
-WHERE event_type = ? AND track_id IS NOT NULL AND track_id != '';
-`
-	rows, err := r.db.QueryContext(ctx, query, string(domain.EventDislike))
-	if err != nil {
-		return nil, fmt.Errorf("store: query disliked tracks: %w", err)
-	}
-	defer rows.Close()
-
-	dislikes := make(map[string]struct{})
-	for rows.Next() {
-		var trackID string
-		if err := rows.Scan(&trackID); err != nil {
-			return nil, fmt.Errorf("store: scan disliked track id: %w", err)
-		}
-		dislikes[trackID] = struct{}{}
-	}
-
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("store: disliked tracks rows iteration: %w", err)
-	}
-
-	return dislikes, nil
-}
-
-// ============================================================================
-// Taste Clusters
-// ============================================================================
-
-// SaveTasteClusters replaces all taste cluster rows atomically inside a transaction.
-func (r *SQLiteRepository) SaveTasteClusters(ctx context.Context, clusters []domain.TasteCluster) error {
-	tx, err := r.db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("store: begin tx for taste clusters: %w", err)
-	}
-	defer tx.Rollback()
-
-	if _, err := tx.ExecContext(ctx, "DELETE FROM taste_clusters;"); err != nil {
-		return fmt.Errorf("store: clear taste clusters: %w", err)
-	}
-
-	if len(clusters) > 0 {
-		stmt, err := tx.PrepareContext(ctx, `
-INSERT INTO taste_clusters (cluster_id, is_negative, centroid, track_count, updated_at)
-VALUES (?, ?, ?, ?, ?);
-`)
-		if err != nil {
-			return fmt.Errorf("store: prepare insert taste cluster: %w", err)
-		}
-		defer stmt.Close()
-
-		for _, cluster := range clusters {
-			isNeg := 0
-			if cluster.IsNegative {
-				isNeg = 1
-			}
-			blob := cluster.Centroid.ToBytes()
-			updatedAt := cluster.UpdatedAt
-			if updatedAt.IsZero() {
-				updatedAt = time.Now().UTC()
-			}
-
-			if _, err := stmt.ExecContext(ctx,
-				cluster.ClusterID,
-				isNeg,
-				blob,
-				cluster.TrackCount,
-				updatedAt,
-			); err != nil {
-				return fmt.Errorf("store: insert taste cluster %d: %w", cluster.ClusterID, err)
-			}
-		}
-	}
-
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("store: commit taste clusters: %w", err)
-	}
-
-	return nil
-}
-
-// GetTasteClusters retrieves all taste clusters ordered by cluster_id.
-func (r *SQLiteRepository) GetTasteClusters(ctx context.Context) ([]domain.TasteCluster, error) {
-	query := `
-SELECT cluster_id, is_negative, centroid, track_count, updated_at
-FROM taste_clusters
-ORDER BY cluster_id ASC;
-`
-	rows, err := r.db.QueryContext(ctx, query)
-	if err != nil {
-		return nil, fmt.Errorf("store: query taste clusters: %w", err)
-	}
-	defer rows.Close()
-
-	clusters := make([]domain.TasteCluster, 0)
-	for rows.Next() {
-		var (
-			c         domain.TasteCluster
-			isNeg     int
-			blob      []byte
-			updatedAt time.Time
-		)
-		if err := rows.Scan(&c.ClusterID, &isNeg, &blob, &c.TrackCount, &updatedAt); err != nil {
-			return nil, fmt.Errorf("store: scan taste cluster: %w", err)
-		}
-		c.IsNegative = isNeg != 0
-		c.UpdatedAt = updatedAt
-
-		emb, err := domain.EmbeddingFromBytes(blob)
-		if err != nil {
-			return nil, fmt.Errorf("store: parse centroid for cluster %d: %w", c.ClusterID, err)
-		}
-		c.Centroid = emb
-
-		clusters = append(clusters, c)
-	}
-
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("store: taste clusters rows iteration: %w", err)
-	}
-
-	return clusters, nil
-}
-
-// ============================================================================
-// Playlists
-// ============================================================================
-
-// UpsertPlaylist inserts or updates a playlist and its track IDs JSON array.
-func (r *SQLiteRepository) UpsertPlaylist(ctx context.Context, pl domain.Playlist) error {
-	trackIDs := pl.TrackIDs
-	if trackIDs == nil {
-		trackIDs = []string{}
-	}
-
-	data, err := json.Marshal(trackIDs)
-	if err != nil {
-		return fmt.Errorf("store: marshal track_ids for playlist %q: %w", pl.ID, err)
-	}
-
-	updatedAt := pl.UpdatedAt
-	if updatedAt.IsZero() {
-		updatedAt = time.Now().UTC()
-	}
-
-	query := `
-INSERT INTO playlists (id, name, track_ids_json, updated_at)
-VALUES (?, ?, ?, ?)
-ON CONFLICT(id) DO UPDATE SET
-    name = excluded.name,
-    track_ids_json = excluded.track_ids_json,
-    updated_at = excluded.updated_at;
-`
-	_, err = r.db.ExecContext(ctx, query, pl.ID, pl.Name, string(data), updatedAt)
-	if err != nil {
-		return fmt.Errorf("store: upsert playlist %q: %w", pl.ID, err)
-	}
-
-	return nil
-}
-
-// ListPlaylists retrieves all playlists ordered by id.
-func (r *SQLiteRepository) ListPlaylists(ctx context.Context) ([]domain.Playlist, error) {
-	query := `
-SELECT id, name, track_ids_json, updated_at
-FROM playlists
-ORDER BY id ASC;
-`
-	rows, err := r.db.QueryContext(ctx, query)
-	if err != nil {
-		return nil, fmt.Errorf("store: query playlists: %w", err)
-	}
-	defer rows.Close()
-
-	playlists := make([]domain.Playlist, 0)
-	for rows.Next() {
-		var (
-			pl           domain.Playlist
-			trackIDsJSON string
-			updatedAt    time.Time
-		)
-		if err := rows.Scan(&pl.ID, &pl.Name, &trackIDsJSON, &updatedAt); err != nil {
-			return nil, fmt.Errorf("store: scan playlist: %w", err)
-		}
-		pl.UpdatedAt = updatedAt
-
-		if trackIDsJSON != "" {
-			if err := json.Unmarshal([]byte(trackIDsJSON), &pl.TrackIDs); err != nil {
-				return nil, fmt.Errorf("store: unmarshal track_ids for playlist %q: %w", pl.ID, err)
-			}
-		}
-		if pl.TrackIDs == nil {
-			pl.TrackIDs = make([]string, 0)
-		}
-
-		playlists = append(playlists, pl)
-	}
-
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("store: playlists rows iteration: %w", err)
-	}
-
-	return playlists, nil
+	return out, nil
 }
