@@ -451,20 +451,47 @@ func (s *Server) handleGetSong(w http.ResponseWriter, r *http.Request) {
 	s.writeError(w, r, 70, "song not found")
 }
 
+func parseCountParam(r *http.Request, key string, defaultVal int) int {
+	if !r.Form.Has(key) {
+		return defaultVal
+	}
+	v, err := strconv.Atoi(strings.TrimSpace(r.FormValue(key)))
+	if err != nil || v < 0 {
+		return defaultVal
+	}
+	return v
+}
+
+func parseOffsetParam(r *http.Request, key string) int {
+	v, err := strconv.Atoi(strings.TrimSpace(r.FormValue(key)))
+	if err != nil || v < 0 {
+		return 0
+	}
+	return v
+}
+
+func slicePageRange(total, offset, count int) (int, int) {
+	if count <= 0 || offset >= total {
+		return total, total
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	end := offset + count
+	if end > total {
+		end = total
+	}
+	return offset, end
+}
+
 func (s *Server) handleSearch3(w http.ResponseWriter, r *http.Request) {
 	query := strings.TrimSpace(r.FormValue("query"))
-	songCount, _ := strconv.Atoi(r.FormValue("songCount"))
-	if songCount <= 0 {
-		songCount = 20
-	}
-	albumCount, _ := strconv.Atoi(r.FormValue("albumCount"))
-	if albumCount <= 0 {
-		albumCount = 20
-	}
-	artistCount, _ := strconv.Atoi(r.FormValue("artistCount"))
-	if artistCount <= 0 {
-		artistCount = 20
-	}
+	songCount := parseCountParam(r, "songCount", 20)
+	songOffset := parseOffsetParam(r, "songOffset")
+	albumCount := parseCountParam(r, "albumCount", 20)
+	albumOffset := parseOffsetParam(r, "albumOffset")
+	artistCount := parseCountParam(r, "artistCount", 20)
+	artistOffset := parseOffsetParam(r, "artistOffset")
 
 	tracks, err := s.store.ListAllTracks(s.ctx(r))
 	if err != nil {
@@ -475,7 +502,6 @@ func (s *Server) handleSearch3(w http.ResponseWriter, r *http.Request) {
 	qLower := strings.ToLower(strings.Trim(query, `"'`))
 	localByID := make(map[string]domain.Track, len(tracks))
 	matchedTracks := make([]domain.Track, 0)
-	songs := make([]ChildSong, 0)
 
 	for _, t := range tracks {
 		localByID[t.ID] = t
@@ -484,23 +510,27 @@ func (s *Server) handleSearch3(w http.ResponseWriter, r *http.Request) {
 			strings.Contains(strings.ToLower(t.Artist), qLower) ||
 			strings.Contains(strings.ToLower(t.Album), qLower) {
 			matchedTracks = append(matchedTracks, t)
-			if len(songs) < songCount {
-				songs = append(songs, trackToChildSong(t))
-			}
 		}
 	}
 
-	// Only real library tracks populate artists and albums; external src_ candidates never pollute them.
-	artists, _, albums := buildLibraryViews(matchedTracks)
-	if len(artists) > artistCount {
-		artists = artists[:artistCount]
+	sStart, sEnd := slicePageRange(len(matchedTracks), songOffset, songCount)
+	songs := make([]ChildSong, 0, sEnd-sStart)
+	for _, t := range matchedTracks[sStart:sEnd] {
+		songs = append(songs, trackToChildSong(t))
 	}
-	albumID3s := make([]AlbumID3, 0, len(albums))
-	for _, alb := range albums {
+
+	// Only real library tracks populate artists and albums; external src_ candidates never pollute them.
+	allArtists, _, allAlbums := buildLibraryViews(matchedTracks)
+	aStart, aEnd := slicePageRange(len(allArtists), artistOffset, artistCount)
+	artists := make([]ArtistID3, 0, aEnd-aStart)
+	artists = append(artists, allArtists[aStart:aEnd]...)
+
+	filteredAlbums := make([]AlbumID3, 0, len(allAlbums))
+	for _, alb := range allAlbums {
 		if alb.Name == "" || alb.Name == "Singles" {
 			continue
 		}
-		albumID3s = append(albumID3s, AlbumID3{
+		filteredAlbums = append(filteredAlbums, AlbumID3{
 			ID:        alb.ID,
 			Name:      alb.Name,
 			Artist:    alb.Artist,
@@ -510,12 +540,12 @@ func (s *Server) handleSearch3(w http.ResponseWriter, r *http.Request) {
 			Duration:  alb.Duration,
 			Created:   alb.Created,
 		})
-		if len(albumID3s) >= albumCount {
-			break
-		}
 	}
+	albStart, albEnd := slicePageRange(len(filteredAlbums), albumOffset, albumCount)
+	albumID3s := make([]AlbumID3, 0, albEnd-albStart)
+	albumID3s = append(albumID3s, filteredAlbums[albStart:albEnd]...)
 
-	if qLower != "" && s.resolver != nil && len(songs) < songCount {
+	if qLower != "" && songOffset == 0 && s.resolver != nil && len(songs) < songCount {
 		cands, searchErr := s.resolver.Search(s.ctx(r), strings.Trim(query, `"'`))
 		if searchErr != nil {
 			log.Printf("[Subsonic] search3 resolver error for %q: %v", query, searchErr)

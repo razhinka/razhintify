@@ -525,3 +525,32 @@ func TestPickBestCandidate(t *testing.T) {
 		}
 	})
 }
+
+func TestSearch3_RespectsOffsetsAndZeroCounts(t *testing.T) {
+	srv, repo := newTestEnv(t, nil)
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	for _, tr := range []domain.Track{
+		{ID: "s1", Title: "Song One", Artist: "Artist A", Album: "Album A", FileExt: domain.ExtMP3, AddedAt: now, UpdatedAt: now},
+		{ID: "s2", Title: "Song Two", Artist: "Artist B", Album: "Album B", FileExt: domain.ExtMP3, AddedAt: now.Add(time.Second), UpdatedAt: now},
+	} {
+		if err := repo.UpsertTrack(ctx, tr); err != nil {
+			t.Fatalf("UpsertTrack: %v", err)
+		}
+	}
+
+	// Feishin pagination probe: songOffset beyond total must return 0 songs, and albumCount=0 / artistCount=0 must return 0.
+	env := doSubsonicJSON(t, srv, "/rest/search3.view?f=json&query=&songCount=1&songOffset=5000&albumCount=0&artistCount=0")
+	sr := env.SubsonicResponse.SearchResult3
+	if len(sr.Song) != 0 || len(sr.Album) != 0 || len(sr.Artist) != 0 {
+		t.Fatalf("expected empty result for out-of-range offset and zero counts, got songs=%d albums=%d artists=%d", len(sr.Song), len(sr.Album), len(sr.Artist))
+	}
+
+	// Valid offset=1, count=1 must return the second song only.
+	env2 := doSubsonicJSON(t, srv, "/rest/search3.view?f=json&query=&songCount=1&songOffset=1&albumCount=0&artistCount=0")
+	sr2 := env2.SubsonicResponse.SearchResult3
+	if len(sr2.Song) != 1 || sr2.Song[0].ID != "s2" {
+		t.Fatalf("expected [s2], got %+v", sr2.Song)
+	}
+}
