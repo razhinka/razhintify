@@ -575,6 +575,109 @@ func TestPlaylistsCRUD(t *testing.T) {
 	}
 }
 
+func TestPlaylistCoverAddAndReorder(t *testing.T) {
+	srv, repo := newTestServer(t, nil)
+	ctx := context.Background()
+
+	// Seed track t1 and its cover so fallback can be verified.
+	if err := repo.UpsertTrack(ctx, domain.Track{
+		ID:         "t1",
+		Title:      "First",
+		Artist:     "Artist",
+		FileExt:    domain.ExtMP3,
+		MimeType:   "audio/mpeg",
+		SourceType: domain.SourceManual,
+	}); err != nil {
+		t.Fatalf("UpsertTrack: %v", err)
+	}
+	fallbackPNG := []byte{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x01}
+	if err := os.WriteFile(filepath.Join(srv.cfg.CoversDir, "t1.img"), fallbackPNG, 0o644); err != nil {
+		t.Fatalf("write t1 cover: %v", err)
+	}
+
+	pl := domain.Playlist{
+		ID:       "pl_edit_test",
+		Name:     "Edit Test",
+		TrackIDs: []string{"t1", "t2"},
+	}
+	if err := repo.UpsertPlaylist(ctx, pl); err != nil {
+		t.Fatalf("UpsertPlaylist: %v", err)
+	}
+
+	// 1. GET cover without custom playlist cover falls back to first track's cover.
+	fbReq := httptest.NewRequest(http.MethodGet, "/api/playlists/"+pl.ID+"/cover", nil)
+	fbRec := httptest.NewRecorder()
+	srv.ServeHTTP(fbRec, fbReq)
+	if fbRec.Code != http.StatusOK || !bytes.Equal(fbRec.Body.Bytes(), fallbackPNG) {
+		t.Fatalf("fallback GET cover: status=%d len=%d", fbRec.Code, fbRec.Body.Len())
+	}
+
+	// 2. Reject invalid image, accept valid PNG upload.
+	badReq := newMultipartRequest(t, http.MethodPost, "/api/playlists/"+pl.ID+"/cover", "file", "bad.html", []byte("<html>no</html>"), nil)
+	badRec := httptest.NewRecorder()
+	srv.ServeHTTP(badRec, badReq)
+	if badRec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid playlist cover status=%d, want 400", badRec.Code)
+	}
+
+	customPNG := []byte{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x02}
+	upReq := newMultipartRequest(t, http.MethodPost, "/api/playlists/"+pl.ID+"/cover", "file", "cover.png", customPNG, nil)
+	upRec := httptest.NewRecorder()
+	srv.ServeHTTP(upRec, upReq)
+	if upRec.Code != http.StatusOK {
+		t.Fatalf("upload playlist cover status=%d body=%s", upRec.Code, upRec.Body.String())
+	}
+
+	covReq := httptest.NewRequest(http.MethodGet, "/api/playlists/"+pl.ID+"/cover", nil)
+	covRec := httptest.NewRecorder()
+	srv.ServeHTTP(covRec, covReq)
+	if covRec.Code != http.StatusOK || !bytes.Equal(covRec.Body.Bytes(), customPNG) {
+		t.Fatalf("custom GET cover: status=%d len=%d", covRec.Code, covRec.Body.Len())
+	}
+
+	// 3. Add tracks (ignores empty and duplicates).
+	addReq := httptest.NewRequest(http.MethodPost, "/api/playlists/"+pl.ID+"/tracks", strings.NewReader(`{"track_ids":["", "t2", "t3", "t4", "t3"]}`))
+	addRec := httptest.NewRecorder()
+	srv.ServeHTTP(addRec, addReq)
+	if addRec.Code != http.StatusOK {
+		t.Fatalf("POST tracks status=%d body=%s", addRec.Code, addRec.Body.String())
+	}
+	var added domain.Playlist
+	if err := json.Unmarshal(addRec.Body.Bytes(), &added); err != nil {
+		t.Fatalf("unmarshal added: %v", err)
+	}
+	wantAdded := []string{"t1", "t2", "t3", "t4"}
+	if len(added.TrackIDs) != len(wantAdded) {
+		t.Fatalf("added TrackIDs=%v, want %v", added.TrackIDs, wantAdded)
+	}
+	for i := range wantAdded {
+		if added.TrackIDs[i] != wantAdded[i] {
+			t.Fatalf("added TrackIDs=%v, want %v", added.TrackIDs, wantAdded)
+		}
+	}
+
+	// 4. Reorder tracks.
+	reordReq := httptest.NewRequest(http.MethodPost, "/api/playlists/"+pl.ID+"/reorder", strings.NewReader(`{"track_ids":["t4", "t1", "t3"]}`))
+	reordRec := httptest.NewRecorder()
+	srv.ServeHTTP(reordRec, reordReq)
+	if reordRec.Code != http.StatusOK {
+		t.Fatalf("POST reorder status=%d body=%s", reordRec.Code, reordRec.Body.String())
+	}
+	var reordered domain.Playlist
+	if err := json.Unmarshal(reordRec.Body.Bytes(), &reordered); err != nil {
+		t.Fatalf("unmarshal reordered: %v", err)
+	}
+	wantReordered := []string{"t4", "t1", "t3"}
+	if len(reordered.TrackIDs) != len(wantReordered) {
+		t.Fatalf("reordered TrackIDs=%v, want %v", reordered.TrackIDs, wantReordered)
+	}
+	for i := range wantReordered {
+		if reordered.TrackIDs[i] != wantReordered[i] {
+			t.Fatalf("reordered TrackIDs=%v, want %v", reordered.TrackIDs, wantReordered)
+		}
+	}
+}
+
 func buildTestMP3WithID3v23(title, artist, album, trackNum, coverMIME string, cover []byte) []byte {
 	frame := func(id string, body []byte) []byte {
 		var b bytes.Buffer

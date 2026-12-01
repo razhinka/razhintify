@@ -922,7 +922,10 @@ func (s *Server) handleGetTrackCover(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "missing track id", http.StatusBadRequest)
 		return
 	}
+	s.serveTrackCover(w, r, id)
+}
 
+func (s *Server) serveTrackCover(w http.ResponseWriter, r *http.Request, id string) {
 	for _, candidate := range s.coverPathsForID(id) {
 		data, err := os.ReadFile(candidate)
 		if err != nil || !audiotags.IsValidImageHeader(data) {
@@ -1475,6 +1478,185 @@ func (s *Server) handleDeletePlaylist(w http.ResponseWriter, r *http.Request) {
 		"status": "deleted",
 		"id":     id,
 	})
+}
+
+func (s *Server) findPlaylistByID(ctx context.Context, id string) (*domain.Playlist, error) {
+	pls, err := s.store.ListPlaylists(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for i := range pls {
+		if pls[i].ID == id {
+			pl := pls[i]
+			return &pl, nil
+		}
+	}
+	return nil, nil
+}
+
+func (s *Server) handleGetPlaylistCover(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		http.Error(w, "missing playlist id", http.StatusBadRequest)
+		return
+	}
+
+	for _, candidate := range s.coverPathsForID(id) {
+		data, err := os.ReadFile(candidate)
+		if err != nil || !audiotags.IsValidImageHeader(data) {
+			continue
+		}
+		w.Header().Set("Content-Type", http.DetectContentType(data))
+		_, _ = w.Write(data)
+		return
+	}
+
+	pl, err := s.findPlaylistByID(r.Context(), id)
+	if err != nil || pl == nil || len(pl.TrackIDs) == 0 {
+		http.NotFound(w, r)
+		return
+	}
+	firstTrackID := strings.TrimSpace(pl.TrackIDs[0])
+	if firstTrackID == "" {
+		http.NotFound(w, r)
+		return
+	}
+	s.serveTrackCover(w, r, firstTrackID)
+}
+
+func (s *Server) handleUploadPlaylistCover(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		writeJSONError(w, http.StatusBadRequest, "missing playlist id")
+		return
+	}
+
+	pl, err := s.findPlaylistByID(r.Context(), id)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if pl == nil {
+		writeJSONError(w, http.StatusNotFound, "playlist not found")
+		return
+	}
+
+	data, ok := readUploadedCoverImage(w, r)
+	if !ok {
+		return
+	}
+
+	s.removeTrackCoverFiles(id)
+	if err := os.MkdirAll(s.cfg.CoversDir, 0o755); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "failed to prepare covers dir: "+err.Error())
+		return
+	}
+	destPath := filepath.Join(s.cfg.CoversDir, id+".img")
+	if err := os.WriteFile(destPath, data, 0o644); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "failed to write cover file: "+err.Error())
+		return
+	}
+
+	pl.UpdatedAt = time.Now().UTC()
+	if err := s.store.UpsertPlaylist(r.Context(), *pl); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"id":           id,
+		"content_type": http.DetectContentType(data),
+	})
+}
+
+type playlistTracksRequest struct {
+	TrackIDs []string `json:"track_ids"`
+}
+
+func (s *Server) handleAddPlaylistTracks(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		writeJSONError(w, http.StatusBadRequest, "missing playlist id")
+		return
+	}
+
+	var req playlistTracksRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid JSON payload: "+err.Error())
+		return
+	}
+
+	pl, err := s.findPlaylistByID(r.Context(), id)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if pl == nil {
+		writeJSONError(w, http.StatusNotFound, "playlist not found")
+		return
+	}
+
+	seen := make(map[string]struct{}, len(pl.TrackIDs))
+	for _, tid := range pl.TrackIDs {
+		seen[tid] = struct{}{}
+	}
+	for _, rawID := range req.TrackIDs {
+		tid := strings.TrimSpace(rawID)
+		if tid == "" {
+			continue
+		}
+		if _, exists := seen[tid]; exists {
+			continue
+		}
+		seen[tid] = struct{}{}
+		pl.TrackIDs = append(pl.TrackIDs, tid)
+	}
+	pl.UpdatedAt = time.Now().UTC()
+
+	if err := s.store.UpsertPlaylist(r.Context(), *pl); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, *pl)
+}
+
+func (s *Server) handleReorderPlaylistTracks(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		writeJSONError(w, http.StatusBadRequest, "missing playlist id")
+		return
+	}
+
+	var req playlistTracksRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid JSON payload: "+err.Error())
+		return
+	}
+
+	pl, err := s.findPlaylistByID(r.Context(), id)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if pl == nil {
+		writeJSONError(w, http.StatusNotFound, "playlist not found")
+		return
+	}
+
+	next := make([]string, 0, len(req.TrackIDs))
+	for _, rawID := range req.TrackIDs {
+		if tid := strings.TrimSpace(rawID); tid != "" {
+			next = append(next, tid)
+		}
+	}
+	pl.TrackIDs = next
+	pl.UpdatedAt = time.Now().UTC()
+
+	if err := s.store.UpsertPlaylist(r.Context(), *pl); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, *pl)
 }
 
 // ── Unified Search, Virtual Tracks & Spotify Lazy Import ───────────────────

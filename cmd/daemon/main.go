@@ -252,7 +252,7 @@ func runSyncCycle(
 	if cloud != nil {
 		syncUnsyncedTracks(ctx, repo, cloud, audioDir, coversDir)
 		pullMobilePlayEvents(ctx, repo, cloud)
-		publishCatalogSnapshot(ctx, repo, cloud)
+		publishCatalogSnapshot(ctx, repo, cloud, coversDir)
 	}
 
 	if maxCacheBytes > 0 {
@@ -441,7 +441,7 @@ func pullMobilePlayEvents(ctx context.Context, repo domain.StorageRepository, cl
 	log.Printf("[Sync] ingested %d/%d mobile play events", inserted, len(events))
 }
 
-func publishCatalogSnapshot(ctx context.Context, repo domain.StorageRepository, cloud domain.CloudSyncProvider) {
+func publishCatalogSnapshot(ctx context.Context, repo domain.StorageRepository, cloud domain.CloudSyncProvider, coversDir string) {
 	tracks, err := repo.ListAllTracks(ctx)
 	if err != nil {
 		log.Printf("[Sync] list tracks for manifest: %v", err)
@@ -451,6 +451,27 @@ func publishCatalogSnapshot(ctx context.Context, repo domain.StorageRepository, 
 	if err != nil {
 		log.Printf("[Sync] list playlists for manifest: %v", err)
 		return
+	}
+
+	if coversDir != "" {
+		for _, pl := range playlists {
+			for _, ext := range []string{".img", ".jpg", ".jpeg", ".png", ".webp"} {
+				p := filepath.Join(coversDir, pl.ID+ext)
+				if !regularFileExists(p) {
+					continue
+				}
+				f, openErr := os.Open(p)
+				if openErr != nil {
+					log.Printf("[Sync] open playlist cover %s: %v", p, openErr)
+					break
+				}
+				if _, uploadErr := cloud.UploadCoverImage(ctx, pl.ID, f); uploadErr != nil {
+					log.Printf("[Sync] upload playlist cover %s: %v", pl.ID, uploadErr)
+				}
+				_ = f.Close()
+				break
+			}
+		}
 	}
 
 	manifest := domain.CatalogManifest{

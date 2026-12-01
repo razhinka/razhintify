@@ -23,14 +23,19 @@ import (
 	"razhintify/internal/domain"
 )
 
-func (s *Server) handleGetUser(w http.ResponseWriter, r *http.Request) {
+func currentSubsonicUser(r *http.Request) string {
 	username := strings.TrimSpace(r.FormValue("username"))
 	if username == "" {
 		username = strings.TrimSpace(r.FormValue("u"))
 	}
 	if username == "" {
-		username = "razhinka"
+		return "razhinka"
 	}
+	return username
+}
+
+func (s *Server) handleGetUser(w http.ResponseWriter, r *http.Request) {
+	username := currentSubsonicUser(r)
 	s.writeOK(w, r, SubsonicResponse{
 		User: &User{
 			Username:          username,
@@ -1231,10 +1236,29 @@ func (s *Server) handleGetStarred2(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) buildPlaylistSongs(ctx context.Context, pl domain.Playlist) (PlaylistWithSongs, error) {
+func (s *Server) hasCoverOnDisk(id string) bool {
+	if s.cfg.CoversDir == "" || id == "" {
+		return false
+	}
+	for _, path := range s.coverCacheCandidates(id, id) {
+		info, err := os.Stat(path)
+		if err == nil && !info.IsDir() && info.Size() > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) buildPlaylistSongs(ctx context.Context, pl domain.Playlist, owner string) (PlaylistWithSongs, error) {
+	if owner == "" {
+		owner = "razhinka"
+	}
 	entries := make([]ChildSong, 0, len(pl.TrackIDs))
 	totalDuration := 0
 	coverArt := ""
+	if s.hasCoverOnDisk(pl.ID) {
+		coverArt = pl.ID
+	}
 	for _, tid := range pl.TrackIDs {
 		t, err := s.store.GetTrackByID(ctx, tid)
 		if err != nil {
@@ -1252,8 +1276,8 @@ func (s *Server) buildPlaylistSongs(ctx context.Context, pl domain.Playlist) (Pl
 		ID:        pl.ID,
 		Name:      pl.Name,
 		Comment:   pl.Comment,
-		Owner:     "razhinka",
-		Public:    true,
+		Owner:     owner,
+		Public:    false,
 		SongCount: len(entries),
 		Duration:  totalDuration,
 		Created:   ts,
@@ -1265,6 +1289,7 @@ func (s *Server) buildPlaylistSongs(ctx context.Context, pl domain.Playlist) (Pl
 
 func (s *Server) handleGetPlaylists(w http.ResponseWriter, r *http.Request) {
 	ctx := s.ctx(r)
+	owner := currentSubsonicUser(r)
 	pls, err := s.store.ListPlaylists(ctx)
 	if err != nil {
 		s.writeError(w, r, 0, err.Error())
@@ -1272,7 +1297,7 @@ func (s *Server) handleGetPlaylists(w http.ResponseWriter, r *http.Request) {
 	}
 	summaries := make([]PlaylistSummary, 0, len(pls))
 	for _, pl := range pls {
-		full, _ := s.buildPlaylistSongs(ctx, pl)
+		full, _ := s.buildPlaylistSongs(ctx, pl, owner)
 		summaries = append(summaries, PlaylistSummary{
 			ID:        full.ID,
 			Name:      full.Name,
@@ -1296,6 +1321,7 @@ func (s *Server) handleGetPlaylist(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := s.ctx(r)
+	owner := currentSubsonicUser(r)
 	pls, err := s.store.ListPlaylists(ctx)
 	if err != nil {
 		s.writeError(w, r, 0, err.Error())
@@ -1303,7 +1329,7 @@ func (s *Server) handleGetPlaylist(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, pl := range pls {
 		if pl.ID == id {
-			full, _ := s.buildPlaylistSongs(ctx, pl)
+			full, _ := s.buildPlaylistSongs(ctx, pl, owner)
 			s.writeOK(w, r, SubsonicResponse{Playlist: &full})
 			return
 		}
@@ -1337,7 +1363,7 @@ func (s *Server) handleCreatePlaylist(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, r, 0, err.Error())
 		return
 	}
-	full, _ := s.buildPlaylistSongs(ctx, pl)
+	full, _ := s.buildPlaylistSongs(ctx, pl, currentSubsonicUser(r))
 	s.writeOK(w, r, SubsonicResponse{Playlist: &full})
 }
 

@@ -1,6 +1,7 @@
 package subsonic
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -390,6 +391,69 @@ func TestPlaylistsCRUDAndScrobble(t *testing.T) {
 	listAfter := doSubsonicJSON(t, srv, "/rest/getPlaylists.view?f=json")
 	if len(listAfter.SubsonicResponse.Playlists.Playlist) != 0 {
 		t.Fatalf("expected 0 playlists after delete")
+	}
+}
+
+func TestPlaylists_OwnerMatchesRequestUserAndCustomCover(t *testing.T) {
+	srv, repo := newTestEnv(t, nil)
+	ctx := context.Background()
+
+	tid := domain.GenerateTrackID("Artist", "Track1")
+	if err := repo.UpsertTrack(ctx, domain.Track{
+		ID:         tid,
+		Title:      "Track1",
+		Artist:     "Artist",
+		FileExt:    domain.ExtMP3,
+		MimeType:   "audio/mpeg",
+		SourceType: domain.SourceManual,
+	}); err != nil {
+		t.Fatalf("UpsertTrack: %v", err)
+	}
+
+	pl := domain.Playlist{
+		ID:       "pl_custom_cover",
+		Name:     "My Mix",
+		TrackIDs: []string{tid},
+	}
+	if err := repo.UpsertPlaylist(ctx, pl); err != nil {
+		t.Fatalf("UpsertPlaylist: %v", err)
+	}
+
+	// Without custom cover on disk, CoverArt falls back to first track.
+	listNoCover := doSubsonicJSON(t, srv, "/rest/getPlaylists.view?f=json&u=alice")
+	if len(listNoCover.SubsonicResponse.Playlists.Playlist) != 1 {
+		t.Fatalf("expected 1 playlist, got %d", len(listNoCover.SubsonicResponse.Playlists.Playlist))
+	}
+	gotNoCover := listNoCover.SubsonicResponse.Playlists.Playlist[0]
+	if gotNoCover.Owner != "alice" || gotNoCover.Public {
+		t.Fatalf("expected Owner=alice Public=false, got Owner=%q Public=%v", gotNoCover.Owner, gotNoCover.Public)
+	}
+	if gotNoCover.CoverArt != tid {
+		t.Fatalf("expected fallback CoverArt=%q, got %q", tid, gotNoCover.CoverArt)
+	}
+
+	// Write custom cover to CoversDir/<pl.ID>.img.
+	pngBytes := []byte{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D}
+	coverPath := filepath.Join(srv.cfg.CoversDir, pl.ID+".img")
+	if err := os.WriteFile(coverPath, pngBytes, 0o644); err != nil {
+		t.Fatalf("WriteFile cover: %v", err)
+	}
+
+	listWithCover := doSubsonicJSON(t, srv, "/rest/getPlaylists.view?f=json&u=alice")
+	gotWithCover := listWithCover.SubsonicResponse.Playlists.Playlist[0]
+	if gotWithCover.Owner != "alice" || gotWithCover.Public {
+		t.Fatalf("expected Owner=alice Public=false, got Owner=%q Public=%v", gotWithCover.Owner, gotWithCover.Public)
+	}
+	if gotWithCover.CoverArt != pl.ID {
+		t.Fatalf("expected custom CoverArt=%q, got %q", pl.ID, gotWithCover.CoverArt)
+	}
+
+	// getCoverArt?id=<pl.ID> should serve the custom cover image.
+	req := httptest.NewRequest(http.MethodGet, "/rest/getCoverArt.view?id="+pl.ID, nil)
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !bytes.Equal(rec.Body.Bytes(), pngBytes) {
+		t.Fatalf("getCoverArt status=%d len=%d, want 200 and %d bytes", rec.Code, rec.Body.Len(), len(pngBytes))
 	}
 }
 

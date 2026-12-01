@@ -71,6 +71,29 @@
     border: 1px solid #cccccc; padding: 6px 8px; margin-bottom: 6px;
     display: flex; justify-content: space-between; align-items: center; gap: 8px; background: #fafaf8;
   }
+  .playlist-card.active { border-color: #0055aa; background: #eef4ff; }
+  .playlist-card-left { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; }
+  .playlist-cover-thumb {
+    width: 48px; height: 48px; flex-shrink: 0; border: 1px solid #888888; background: #f0f0ec;
+    display: flex; align-items: center; justify-content: center; overflow: hidden;
+    font-size: 18px; color: #666666;
+  }
+  .playlist-cover-thumb img { width: 100%; height: 100%; object-fit: cover; }
+  .pl-editor-cover {
+    width: 64px; height: 64px; flex-shrink: 0; border: 1px solid #888888; background: #f0f0ec;
+    display: flex; align-items: center; justify-content: center; overflow: hidden;
+    font-size: 22px; color: #666666;
+  }
+  .pl-editor-cover img { width: 100%; height: 100%; object-fit: cover; }
+  .pl-search-results {
+    max-height: 240px; overflow-y: auto; border: 1px solid #888888; background: #ffffff; margin-top: 6px;
+  }
+  .pl-search-item {
+    display: flex; justify-content: space-between; align-items: center; gap: 8px;
+    padding: 4px 8px; border-bottom: 1px solid #eeeeee; font-size: 12px;
+  }
+  .pl-search-item:last-child { border-bottom: none; }
+  .pl-search-item:hover { background: #eef4ff; }
   .track-checklist {
     max-height: 200px; overflow-y: auto; border: 1px solid #888888; padding: 6px 8px; background: #ffffff;
   }
@@ -158,11 +181,14 @@
             </select>
             <button type="button" id="search-btn" class="btn">Search</button>
           </div>
-          <div style="display:flex; gap:8px; align-items:center;">
+          <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
             <span class="view-switch">
               <button type="button" id="view-tracks-btn" class="btn btn-sm view-btn active">Tracks</button>
               <button type="button" id="view-albums-btn" class="btn btn-sm view-btn">Albums</button>
             </span>
+            <select id="quick-playlist-select" style="width:auto; min-width:140px;" title="Target playlist for + PL button">
+              <option value="">+ Playlist...</option>
+            </select>
             <span id="library-stats" class="muted">0 tracks</span>
             <button type="button" id="hydrate-all-btn" class="btn btn-sm">Download Missing (Cloud)</button>
             <button type="button" id="refresh-btn" class="btn">Refresh</button>
@@ -419,33 +445,86 @@
 
     <!-- PLAYLISTS TAB -->
     <section id="tab-playlists" class="tab-view hidden">
-      <div class="grid-2">
-        <fieldset>
-          <legend>Playlists</legend>
-          <div id="playlists-list" class="muted">Loading playlists...</div>
-        </fieldset>
+      <div class="grid-2" style="align-items:start;">
+        <div>
+          <fieldset>
+            <legend>Create New Playlist</legend>
+            <form id="form-create-playlist">
+              <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:flex-end;">
+                <label class="field" style="flex:1; min-width:130px; margin-bottom:0;">
+                  <span>Name</span>
+                  <input type="text" name="name" id="pl-create-name" required placeholder="Late Night FLACs">
+                </label>
+                <label class="field" style="flex:1; min-width:130px; margin-bottom:0;">
+                  <span>Comment (optional)</span>
+                  <input type="text" name="comment" id="pl-create-comment" placeholder="Curated favorites">
+                </label>
+                <button type="submit" class="btn">Create</button>
+              </div>
+            </form>
+          </fieldset>
+
+          <fieldset>
+            <legend>Playlists</legend>
+            <div id="playlists-list" class="muted">Loading playlists...</div>
+            <input type="file" id="quick-playlist-cover-input" accept="image/*" class="hidden">
+          </fieldset>
+        </div>
 
         <fieldset>
-          <legend>Create / Update Playlist</legend>
-          <form id="form-playlist">
-            <input type="hidden" name="id" id="pl-id">
-            <label class="field">
-              <span>Playlist Name</span>
-              <input type="text" name="name" id="pl-name" required placeholder="Late Night FLACs">
-            </label>
-            <label class="field">
-              <span>Comment (optional)</span>
-              <input type="text" name="comment" id="pl-comment" placeholder="Curated favorites">
-            </label>
-            <label class="field">
-              <span>Tracks</span>
-              <div id="pl-tracks-checklist" class="track-checklist"></div>
-            </label>
-            <div style="display:flex; gap:8px;">
-              <button type="submit" class="btn">Save Playlist</button>
-              <button type="button" id="pl-reset-btn" class="btn">Clear Form</button>
+          <legend>Selected Playlist Editor</legend>
+          <div id="pl-editor-empty" class="muted">Select a playlist on the left and click <strong>Open</strong>, or create a new playlist.</div>
+          <div id="pl-editor-panel" class="hidden">
+            <form id="form-playlist" style="margin-bottom:12px;">
+              <input type="hidden" name="id" id="pl-id">
+              <div style="display:flex; gap:12px; align-items:flex-start; margin-bottom:10px;">
+                <div style="display:flex; flex-direction:column; align-items:center; gap:4px;">
+                  <div id="pl-editor-cover" class="pl-editor-cover">♪</div>
+                  <button type="button" id="pl-editor-cover-btn" class="btn btn-sm">Upload Cover</button>
+                </div>
+                <div style="flex:1; min-width:0;">
+                  <label class="field">
+                    <span>Playlist Name</span>
+                    <input type="text" name="name" id="pl-name" required>
+                  </label>
+                  <label class="field" style="margin-bottom:6px;">
+                    <span>Comment (optional)</span>
+                    <input type="text" name="comment" id="pl-comment">
+                  </label>
+                  <div style="display:flex; gap:8px; align-items:center;">
+                    <button type="submit" class="btn btn-sm">Save Metadata</button>
+                    <button type="button" id="pl-close-btn" class="btn btn-sm">Close</button>
+                  </div>
+                </div>
+              </div>
+            </form>
+
+            <div style="margin-bottom:12px;">
+              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+                <strong style="font-size:12px;">Tracklist (<span id="pl-track-count">0</span>)</strong>
+                <span class="muted" style="font-size:11px;">Drag ⋮⋮ or use ↑/↓ to reorder</span>
+              </div>
+              <div class="table-wrap" style="max-height:300px; overflow-y:auto; border:1px solid #888888;">
+                <table border="1" cellspacing="0" cellpadding="4">
+                  <thead>
+                    <tr>
+                      <th style="width:28px;" title="Drag to reorder"></th>
+                      <th style="width:28px;">#</th>
+                      <th>Track</th>
+                      <th style="width:120px;">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody id="pl-tracks-tbody"></tbody>
+                </table>
+              </div>
             </div>
-          </form>
+
+            <div>
+              <strong style="font-size:12px; display:block; margin-bottom:4px;">Quick Add Tracks</strong>
+              <input type="text" id="pl-track-search" placeholder="Search library by title, artist, or album...">
+              <div id="pl-track-search-results" class="pl-search-results"></div>
+            </div>
+          </div>
         </fieldset>
       </div>
     </section>
@@ -574,7 +653,7 @@
       renderTracks();
       renderAlbumTiles();
       renderAlbums();
-      renderPlaylistChecklist();
+      renderActivePlaylistEditor();
     } catch (err) {
       showToast("Failed to load tracks: " + err.message, "error");
     }
@@ -627,6 +706,7 @@
         '<td><div class="actions">' +
           '<button type="button" class="btn btn-sm" data-action="move-up" title="Move Up">↑</button>' +
           '<button type="button" class="btn btn-sm" data-action="move-down" title="Move Down">↓</button>' +
+          '<button type="button" class="btn btn-sm" data-action="add-to-pl" title="Add to selected playlist">+ PL</button>' +
           '<button type="button" class="btn btn-sm" data-action="edit">Edit</button>' +
           '<button type="button" class="btn btn-sm" data-action="hotswap">Hot-Swap</button>' +
           '<button type="button" class="btn btn-sm btn-danger" data-action="delete">Delete</button>' +
@@ -746,6 +826,24 @@
           body: JSON.stringify({is_starred: !track.is_starred})
         });
         await loadTracks();
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+    } else if (action === "add-to-pl") {
+      const sel = document.getElementById("quick-playlist-select");
+      const plId = sel ? sel.value : "";
+      if (!plId) {
+        showToast("Select a target playlist in the toolbar first", "error");
+        return;
+      }
+      try {
+        await api("/api/playlists/" + encodeURIComponent(plId) + "/tracks", {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({track_ids: [id]})
+        });
+        showToast('Added "' + track.title + '" to playlist', "ok");
+        await loadPlaylists();
       } catch (err) {
         showToast(err.message, "error");
       }
@@ -1103,12 +1201,29 @@
   });
 
   // Playlists
+  let activePlaylistId = "";
+  let pendingPlaylistCoverId = "";
+  let draggedPlTrackIdx = null;
+  const quickPlaylistCoverInput = document.getElementById("quick-playlist-cover-input");
+
+  function renderQuickPlaylistSelect() {
+    const sel = document.getElementById("quick-playlist-select");
+    if (!sel) return;
+    const prev = sel.value;
+    sel.innerHTML = '<option value="">+ Playlist...</option>' +
+      playlistsCache.map(pl => '<option value="' + escapeHtml(pl.id) + '">' + escapeHtml(pl.name) + '</option>').join("");
+    if (prev && playlistsCache.some(pl => pl.id === prev)) {
+      sel.value = prev;
+    }
+  }
+
   async function loadPlaylists() {
     try {
       const data = await api("/api/playlists");
       playlistsCache = data.playlists || [];
+      renderQuickPlaylistSelect();
       renderPlaylists();
-      renderPlaylistChecklist();
+      renderActivePlaylistEditor();
     } catch (err) {
       showToast("Failed to load playlists: " + err.message, "error");
     }
@@ -1120,53 +1235,304 @@
       el.innerHTML = '<div class="muted">No playlists created yet.</div>';
       return;
     }
-    el.innerHTML = playlistsCache.map(pl =>
-      '<div class="playlist-card">' +
-        '<div><strong>' + escapeHtml(pl.name) + '</strong> ' +
-        '<span class="muted">(' + (pl.track_ids ? pl.track_ids.length : 0) + ' tracks)</span>' +
-        (pl.comment ? '<div class="muted">' + escapeHtml(pl.comment) + '</div>' : '') +
+    el.innerHTML = playlistsCache.map(pl => {
+      const isActive = pl.id === activePlaylistId;
+      const coverSrc = "/api/playlists/" + encodeURIComponent(pl.id) + "/cover?t=" + encodeURIComponent(pl.updated_at || "");
+      const count = pl.track_ids ? pl.track_ids.length : 0;
+      return '<div class="playlist-card' + (isActive ? " active" : "") + '">' +
+        '<div class="playlist-card-left">' +
+          '<div class="playlist-cover-thumb"><img src="' + coverSrc + '" onerror="this.style.display=\'none\'; this.parentNode.textContent=\'♪\';"></div>' +
+          '<div style="min-width:0;">' +
+            '<div><strong>' + escapeHtml(pl.name) + '</strong> <span class="muted">(' + count + ' tracks)</span></div>' +
+            (pl.comment ? '<div class="muted">' + escapeHtml(pl.comment) + '</div>' : '') +
+          '</div>' +
         '</div>' +
         '<div class="actions">' +
+          '<button type="button" class="btn btn-sm" data-pl-open="' + escapeHtml(pl.id) + '">Open</button>' +
+          '<button type="button" class="btn btn-sm" data-pl-cover="' + escapeHtml(pl.id) + '">Set Cover</button>' +
           '<button type="button" class="btn btn-sm" data-pl-hydrate="' + escapeHtml(pl.id) + '">Download Missing</button>' +
-          '<button type="button" class="btn btn-sm" data-pl-edit="' + escapeHtml(pl.id) + '">Edit</button>' +
           '<button type="button" class="btn btn-sm btn-danger" data-pl-del="' + escapeHtml(pl.id) + '">Delete</button>' +
         '</div>' +
-      '</div>'
-    ).join("");
+      '</div>';
+    }).join("");
   }
 
-  function renderPlaylistChecklist(selectedIDs) {
-    const sel = new Set(selectedIDs || []);
-    const box = document.getElementById("pl-tracks-checklist");
-    if (tracksCache.length === 0) {
-      box.innerHTML = '<div class="muted">No tracks in library.</div>';
+  function renderActivePlaylistEditor() {
+    const emptyEl = document.getElementById("pl-editor-empty");
+    const panelEl = document.getElementById("pl-editor-panel");
+    const pl = playlistsCache.find(p => p.id === activePlaylistId);
+    if (!pl) {
+      activePlaylistId = "";
+      emptyEl.classList.remove("hidden");
+      panelEl.classList.add("hidden");
       return;
     }
-    box.innerHTML = tracksCache.map(t =>
-      '<label class="track-check-item">' +
-        '<input type="checkbox" name="pl_track" value="' + escapeHtml(t.id) + '" ' + (sel.has(t.id) ? "checked" : "") + '>' +
-        '<span>' + escapeHtml(t.artist) + ' — ' + escapeHtml(t.title) + '</span>' +
-      '</label>'
-    ).join("");
+    emptyEl.classList.add("hidden");
+    panelEl.classList.remove("hidden");
+    document.getElementById("pl-id").value = pl.id;
+    document.getElementById("pl-name").value = pl.name || "";
+    document.getElementById("pl-comment").value = pl.comment || "";
+    const coverEl = document.getElementById("pl-editor-cover");
+    const coverSrc = "/api/playlists/" + encodeURIComponent(pl.id) + "/cover?t=" + encodeURIComponent(pl.updated_at || "");
+    coverEl.innerHTML = '<img src="' + coverSrc + '" onerror="this.style.display=\'none\'; this.parentNode.textContent=\'♪\';">';
+    renderPlaylistTracklist(pl);
+    renderPlaylistTrackSearch(pl);
   }
 
+  function renderPlaylistTracklist(pl) {
+    const tbody = document.getElementById("pl-tracks-tbody");
+    const ids = pl.track_ids || [];
+    document.getElementById("pl-track-count").textContent = ids.length;
+    if (ids.length === 0) {
+      tbody.innerHTML = '<tr><td colspan="4" class="muted">No tracks in this playlist yet. Use Quick Add Tracks below.</td></tr>';
+      return;
+    }
+    const trackMap = new Map(tracksCache.map(t => [t.id, t]));
+    tbody.innerHTML = ids.map((tid, idx) => {
+      const t = trackMap.get(tid);
+      const titleHtml = t
+        ? '<strong>' + escapeHtml(t.title) + '</strong><div class="muted">' + escapeHtml(t.artist) + (t.album ? ' · ' + escapeHtml(t.album) : '') + '</div>'
+        : '<span class="muted">' + escapeHtml(tid) + '</span>';
+      return '<tr draggable="true" data-pl-idx="' + idx + '">' +
+        '<td class="drag-handle" title="Drag to reorder">⋮⋮</td>' +
+        '<td class="lcd-cell">' + (idx + 1) + '</td>' +
+        '<td>' + titleHtml + '</td>' +
+        '<td><div class="actions">' +
+          '<button type="button" class="btn btn-sm" data-pl-action="up" title="Move Up">↑</button>' +
+          '<button type="button" class="btn btn-sm" data-pl-action="down" title="Move Down">↓</button>' +
+          '<button type="button" class="btn btn-sm btn-danger" data-pl-action="remove">Remove</button>' +
+        '</div></td>' +
+      '</tr>';
+    }).join("");
+  }
+
+  function renderPlaylistTrackSearch(pl) {
+    const box = document.getElementById("pl-track-search-results");
+    if (!pl) {
+      box.innerHTML = "";
+      return;
+    }
+    const q = (document.getElementById("pl-track-search").value || "").trim().toLowerCase();
+    const inPl = new Set(pl.track_ids || []);
+    const matches = tracksCache.filter(t => {
+      if (!q) return true;
+      return (t.title || "").toLowerCase().includes(q) ||
+        (t.artist || "").toLowerCase().includes(q) ||
+        (t.album || "").toLowerCase().includes(q);
+    }).slice(0, 30);
+
+    if (matches.length === 0) {
+      box.innerHTML = '<div class="muted" style="padding:8px;">No matching tracks in library.</div>';
+      return;
+    }
+    box.innerHTML = matches.map(t => {
+      const addedTag = inPl.has(t.id) ? ' <span class="badge">in playlist</span>' : '';
+      return '<div class="pl-search-item">' +
+        '<div style="min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">' +
+          '<strong>' + escapeHtml(t.artist) + '</strong> — ' + escapeHtml(t.title) +
+          (t.album ? ' <span class="muted">(' + escapeHtml(t.album) + ')</span>' : '') +
+          addedTag +
+        '</div>' +
+        '<button type="button" class="btn btn-sm" data-pl-add-track="' + escapeHtml(t.id) + '">+ Add</button>' +
+      '</div>';
+    }).join("");
+  }
+
+  async function savePlaylistOrder(pl, newTrackIDs) {
+    pl.track_ids = newTrackIDs;
+    renderPlaylistTracklist(pl);
+    try {
+      await api("/api/playlists/" + encodeURIComponent(pl.id) + "/reorder", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({track_ids: newTrackIDs})
+      });
+      showToast("Playlist order saved", "ok");
+      await loadPlaylists();
+    } catch (err) {
+      showToast("Failed to reorder playlist: " + err.message, "error");
+      await loadPlaylists();
+    }
+  }
+
+  function clearPlDragClasses() {
+    document.querySelectorAll("#pl-tracks-tbody tr").forEach(tr => {
+      tr.classList.remove("dragging", "drag-over-top", "drag-over-bottom");
+    });
+  }
+
+  const plTracksTbody = document.getElementById("pl-tracks-tbody");
+  plTracksTbody.addEventListener("dragstart", (e) => {
+    const row = e.target.closest("tr[data-pl-idx]");
+    if (!row) return;
+    draggedPlTrackIdx = parseInt(row.dataset.plIdx, 10);
+    row.classList.add("dragging");
+    if (e.dataTransfer) {
+      e.dataTransfer.effectAllowed = "move";
+      e.dataTransfer.setData("text/plain", String(draggedPlTrackIdx));
+    }
+  });
+
+  plTracksTbody.addEventListener("dragover", (e) => {
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+    const targetRow = e.target.closest("tr[data-pl-idx]");
+    document.querySelectorAll("#pl-tracks-tbody tr").forEach(tr => {
+      tr.classList.remove("drag-over-top", "drag-over-bottom");
+    });
+    if (!targetRow) return;
+    const targetIdx = parseInt(targetRow.dataset.plIdx, 10);
+    if (targetIdx === draggedPlTrackIdx) return;
+    const rect = targetRow.getBoundingClientRect();
+    const isTopHalf = (e.clientY - rect.top) < (rect.height / 2);
+    targetRow.classList.add(isTopHalf ? "drag-over-top" : "drag-over-bottom");
+  });
+
+  plTracksTbody.addEventListener("dragleave", (e) => {
+    const row = e.target.closest("tr[data-pl-idx]");
+    if (row) row.classList.remove("drag-over-top", "drag-over-bottom");
+  });
+
+  plTracksTbody.addEventListener("dragend", () => {
+    draggedPlTrackIdx = null;
+    clearPlDragClasses();
+  });
+
+  plTracksTbody.addEventListener("drop", async (e) => {
+    e.preventDefault();
+    const targetRow = e.target.closest("tr[data-pl-idx]");
+    const fromIdx = draggedPlTrackIdx !== null
+      ? draggedPlTrackIdx
+      : parseInt(e.dataTransfer && e.dataTransfer.getData("text/plain"), 10);
+    const isTopHalf = targetRow ? targetRow.classList.contains("drag-over-top") : false;
+    clearPlDragClasses();
+    draggedPlTrackIdx = null;
+
+    if (!targetRow || Number.isNaN(fromIdx)) return;
+    const toIdx = parseInt(targetRow.dataset.plIdx, 10);
+    if (Number.isNaN(toIdx) || fromIdx === toIdx) return;
+
+    const pl = playlistsCache.find(p => p.id === activePlaylistId);
+    if (!pl || !Array.isArray(pl.track_ids)) return;
+    const ids = pl.track_ids.slice();
+    if (fromIdx < 0 || fromIdx >= ids.length || toIdx < 0 || toIdx >= ids.length) return;
+
+    const [moved] = ids.splice(fromIdx, 1);
+    let insertIdx = fromIdx < toIdx ? toIdx - 1 : toIdx;
+    if (!isTopHalf) insertIdx += 1;
+    ids.splice(insertIdx, 0, moved);
+    await savePlaylistOrder(pl, ids);
+  });
+
+  plTracksTbody.addEventListener("click", async (e) => {
+    const btn = e.target.closest("button[data-pl-action]");
+    if (!btn) return;
+    const row = btn.closest("tr[data-pl-idx]");
+    if (!row) return;
+    const idx = parseInt(row.dataset.plIdx, 10);
+    const pl = playlistsCache.find(p => p.id === activePlaylistId);
+    if (!pl || !Array.isArray(pl.track_ids) || Number.isNaN(idx)) return;
+
+    const action = btn.dataset.plAction;
+    const ids = pl.track_ids.slice();
+    if (action === "up" || action === "down") {
+      const targetIdx = action === "up" ? idx - 1 : idx + 1;
+      if (targetIdx < 0 || targetIdx >= ids.length) return;
+      const [moved] = ids.splice(idx, 1);
+      ids.splice(targetIdx, 0, moved);
+      await savePlaylistOrder(pl, ids);
+    } else if (action === "remove") {
+      ids.splice(idx, 1);
+      try {
+        await api("/api/playlists", {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({
+            id: pl.id,
+            name: pl.name,
+            comment: pl.comment || "",
+            track_ids: ids
+          })
+        });
+        showToast("Track removed from playlist", "ok");
+        await loadPlaylists();
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+    }
+  });
+
+  document.getElementById("pl-track-search").addEventListener("input", () => {
+    const pl = playlistsCache.find(p => p.id === activePlaylistId);
+    renderPlaylistTrackSearch(pl);
+  });
+
+  document.getElementById("pl-track-search-results").addEventListener("click", async (e) => {
+    const btn = e.target.closest("button[data-pl-add-track]");
+    if (!btn) return;
+    const pl = playlistsCache.find(p => p.id === activePlaylistId);
+    if (!pl) return;
+    const trackId = btn.dataset.plAddTrack;
+    try {
+      await api("/api/playlists/" + encodeURIComponent(pl.id) + "/tracks", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({track_ids: [trackId]})
+      });
+      showToast("Track added to playlist", "ok");
+      await loadPlaylists();
+    } catch (err) {
+      showToast(err.message, "error");
+    }
+  });
+
+  function triggerPlaylistCoverUpload(plId) {
+    pendingPlaylistCoverId = plId;
+    quickPlaylistCoverInput.value = "";
+    quickPlaylistCoverInput.click();
+  }
+
+  quickPlaylistCoverInput.addEventListener("change", async () => {
+    const file = quickPlaylistCoverInput.files && quickPlaylistCoverInput.files[0];
+    const plId = pendingPlaylistCoverId;
+    quickPlaylistCoverInput.value = "";
+    pendingPlaylistCoverId = "";
+    if (!file || !plId) return;
+    const fd = new FormData();
+    fd.append("file", file);
+    try {
+      await api("/api/playlists/" + encodeURIComponent(plId) + "/cover", {method: "POST", body: fd});
+      showToast("Playlist cover updated", "ok");
+      await loadPlaylists();
+    } catch (err) {
+      showToast("Failed to upload cover: " + err.message, "error");
+    }
+  });
+
+  document.getElementById("pl-editor-cover-btn").addEventListener("click", () => {
+    if (activePlaylistId) triggerPlaylistCoverUpload(activePlaylistId);
+  });
+
   document.getElementById("playlists-list").addEventListener("click", async (e) => {
+    const openBtn = e.target.closest("button[data-pl-open]");
+    const coverBtn = e.target.closest("button[data-pl-cover]");
     const hydrateBtn = e.target.closest("button[data-pl-hydrate]");
-    const editBtn = e.target.closest("button[data-pl-edit]");
     const delBtn = e.target.closest("button[data-pl-del]");
-    if (hydrateBtn) {
+    if (openBtn) {
+      activePlaylistId = openBtn.dataset.plOpen;
+      renderPlaylists();
+      renderActivePlaylistEditor();
+    } else if (coverBtn) {
+      triggerPlaylistCoverUpload(coverBtn.dataset.plCover);
+    } else if (hydrateBtn) {
       await startHydrate(hydrateBtn.dataset.plHydrate);
-    } else if (editBtn) {
-      const pl = playlistsCache.find(p => p.id === editBtn.dataset.plEdit);
-      if (!pl) return;
-      document.getElementById("pl-id").value = pl.id;
-      document.getElementById("pl-name").value = pl.name;
-      document.getElementById("pl-comment").value = pl.comment || "";
-      renderPlaylistChecklist(pl.track_ids || []);
     } else if (delBtn) {
       const id = delBtn.dataset.plDel;
+      const pl = playlistsCache.find(p => p.id === id);
+      if (!confirm('Delete playlist "' + (pl ? pl.name : id) + '"?')) return;
       try {
         await api("/api/playlists/" + encodeURIComponent(id), {method: "DELETE"});
+        if (activePlaylistId === id) activePlaylistId = "";
         showToast("Playlist deleted", "ok");
         await loadPlaylists();
       } catch (err) {
@@ -1175,31 +1541,48 @@
     }
   });
 
-  document.getElementById("pl-reset-btn").addEventListener("click", () => {
-    document.getElementById("form-playlist").reset();
-    document.getElementById("pl-id").value = "";
-    renderPlaylistChecklist([]);
+  document.getElementById("pl-close-btn").addEventListener("click", () => {
+    activePlaylistId = "";
+    renderPlaylists();
+    renderActivePlaylistEditor();
+  });
+
+  document.getElementById("form-create-playlist").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const name = document.getElementById("pl-create-name").value.trim();
+    const comment = document.getElementById("pl-create-comment").value.trim();
+    if (!name) return;
+    try {
+      const created = await api("/api/playlists", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({name, comment, track_ids: []})
+      });
+      document.getElementById("form-create-playlist").reset();
+      if (created && created.id) activePlaylistId = created.id;
+      showToast("Playlist created", "ok");
+      await loadPlaylists();
+    } catch (err) {
+      showToast(err.message, "error");
+    }
   });
 
   document.getElementById("form-playlist").addEventListener("submit", async (e) => {
     e.preventDefault();
-    const trackIDs = Array.from(document.querySelectorAll('#pl-tracks-checklist input[name="pl_track"]:checked'))
-      .map(cb => cb.value);
+    const id = document.getElementById("pl-id").value;
+    const pl = playlistsCache.find(p => p.id === id);
     try {
       await api("/api/playlists", {
         method: "POST",
         headers: {"Content-Type": "application/json"},
         body: JSON.stringify({
-          id: document.getElementById("pl-id").value,
+          id: id,
           name: document.getElementById("pl-name").value,
           comment: document.getElementById("pl-comment").value,
-          track_ids: trackIDs
+          track_ids: pl && Array.isArray(pl.track_ids) ? pl.track_ids : []
         })
       });
-      document.getElementById("form-playlist").reset();
-      document.getElementById("pl-id").value = "";
-      renderPlaylistChecklist([]);
-      showToast("Playlist saved", "ok");
+      showToast("Playlist metadata saved", "ok");
       await loadPlaylists();
     } catch (err) {
       showToast(err.message, "error");
@@ -1446,6 +1829,7 @@
   });
 
   loadTracks();
+  loadPlaylists();
   checkHydrateStatus();
 })();
 </script>
