@@ -1,0 +1,1705 @@
+package admin
+
+import (
+	"archive/zip"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net/http"
+	"net/url"
+	"os"
+	"path"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+
+	"razhintify/internal/audiotags"
+	"razhintify/internal/domain"
+)
+
+const (
+	maxUploadBodyBytes  = 512 << 20 // 512 MiB
+	maxZipEntryBytes    = 256 << 20 // 256 MiB per extracted audio file
+	maxCoverUploadBytes = 20 << 20  // 20 MiB
+)
+
+func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_, _ = w.Write([]byte(indexHTML))
+}
+
+// ── Track Listing & Search ──────────────────────────────────────────────────
+
+func (s *Server) handleListTracks(w http.ResponseWriter, r *http.Request) {
+	tracks, err := s.store.ListAllTracks(r.Context())
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	albumFilter := strings.TrimSpace(r.URL.Query().Get("album"))
+	q := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
+	if albumFilter != "" || q != "" {
+		filtered := make([]domain.Track, 0, len(tracks))
+		for _, t := range tracks {
+			if albumFilter != "" && !strings.EqualFold(t.Album, albumFilter) {
+				continue
+			}
+			if q != "" &&
+				!strings.Contains(strings.ToLower(t.Title), q) &&
+				!strings.Contains(strings.ToLower(t.Artist), q) &&
+				!strings.Contains(strings.ToLower(t.Album), q) {
+				continue
+			}
+			filtered = append(filtered, t)
+		}
+		tracks = filtered
+	}
+
+	sort.SliceStable(tracks, func(i, j int) bool {
+		ai := strings.ToLower(tracks[i].Album)
+		aj := strings.ToLower(tracks[j].Album)
+		if ai != aj {
+			return ai < aj
+		}
+		ni, nj := tracks[i].TrackNumber, tracks[j].TrackNumber
+		if ni != nj {
+			if ni <= 0 {
+				return false
+			}
+			if nj <= 0 {
+				return true
+			}
+			return ni < nj
+		}
+		return strings.ToLower(tracks[i].Title) < strings.ToLower(tracks[j].Title)
+	})
+
+	if tracks == nil {
+		tracks = []domain.Track{}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{"tracks": tracks})
+}
+
+// ── Ingest: URL / File / Zip ────────────────────────────────────────────────
+
+type importURLRequest struct {
+	URL    string `json:"url"`
+	Title  string `json:"title"`
+	Artist string `json:"artist"`
+	Album  string `json:"album"`
+}
+
+type urlInspector interface {
+	InspectURL(ctx context.Context, rawURL string) (domain.AudioCandidate, error)
+}
+
+func (s *Server) handleImportURL(w http.ResponseWriter, r *http.Request) {
+	var req importURLRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid JSON payload: "+err.Error())
+		return
+	}
+
+	rawURL := strings.TrimSpace(req.URL)
+	if rawURL == "" {
+		writeJSONError(w, http.StatusBadRequest, "url is required")
+		return
+	}
+	parsed, err := url.ParseRequestURI(rawURL)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+		writeJSONError(w, http.StatusBadRequest, "url must be a valid http or https URL")
+		return
+	}
+	if s.resolver == nil {
+		writeJSONError(w, http.StatusServiceUnavailable, "media resolver is not configured")
+		return
+	}
+
+	dlCtx, cancel := context.WithTimeout(r.Context(), s.cfg.DownloadTimeout)
+	defer cancel()
+
+	sourceType := detectSourceType(rawURL)
+	title := strings.TrimSpace(req.Title)
+	artist := strings.TrimSpace(req.Artist)
+	album := strings.TrimSpace(req.Album)
+	var durationSec int
+	var coverURL string
+
+	if inspector, ok := s.resolver.(urlInspector); ok {
+		if meta, inspectErr := inspector.InspectURL(dlCtx, rawURL); inspectErr == nil {
+			if title == "" {
+				title = strings.TrimSpace(meta.Title)
+			}
+			if artist == "" {
+				artist = strings.TrimSpace(meta.Artist)
+			}
+			if album == "" {
+				album = strings.TrimSpace(meta.Album)
+			}
+			durationSec = meta.DurationSec
+			coverURL = strings.TrimSpace(meta.ThumbnailURL)
+			if meta.Provider != "" {
+				sourceType = meta.Provider
+			}
+		}
+	}
+
+	if title == "" {
+		base := path.Base(parsed.Path)
+		stem := strings.TrimSuffix(base, path.Ext(base))
+		if stem != "" && stem != "." && stem != "/" && !strings.EqualFold(stem, "watch") {
+			title = stem
+		} else if vid := strings.TrimSpace(parsed.Query().Get("v")); vid != "" {
+			title = "YouTube " + vid
+		} else {
+			title = "Untitled Track"
+		}
+	}
+	if artist == "" {
+		artist = "Unknown Artist"
+	}
+
+	cand := domain.AudioCandidate{
+		Provider:     sourceType,
+		Title:        title,
+		Artist:       artist,
+		Album:        album,
+		DurationSec:  durationSec,
+		WebpageURL:   rawURL,
+		ThumbnailURL: coverURL,
+	}
+	fetchedPath, fetchedExt, err := s.resolver.FetchOriginal(dlCtx, cand, s.cfg.TempDir)
+	if err != nil {
+		writeJSONError(w, http.StatusBadGateway, "failed to fetch audio from URL: "+err.Error())
+		return
+	}
+
+	ext := domain.NormalizeExt(string(fetchedExt))
+	if ext == "" {
+		ext = domain.NormalizeExt(filepath.Ext(fetchedPath))
+	}
+	if ext == "" {
+		ext = domain.ExtM4A
+	}
+	mimeType := ext.MimeType()
+	if ext == "webm" && mimeType == "application/octet-stream" {
+		mimeType = "audio/webm"
+	}
+
+	trackID := domain.GenerateTrackID(artist, title)
+	destPath := filepath.Join(s.cfg.AudioDir, trackID+"."+string(ext))
+	if err := moveFile(fetchedPath, destPath); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "failed to store fetched audio: "+err.Error())
+		return
+	}
+
+	if tags, tagErr := audiotags.ExtractFile(destPath); tagErr == nil && len(tags.Picture) > 0 {
+		s.saveExtractedCover(trackID, tags.Picture, false)
+	} else if coverURL != "" && !s.hasCoverFile(trackID) {
+		s.fetchAndSaveCoverURL(dlCtx, trackID, coverURL)
+	}
+
+	info, err := os.Stat(destPath)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "failed to stat stored audio: "+err.Error())
+		return
+	}
+
+	track, err := s.persistTrackAndCache(r.Context(), domain.Track{
+		ID:            trackID,
+		Title:         title,
+		Artist:        artist,
+		Album:         album,
+		DurationSec:   durationSec,
+		FileExt:       ext,
+		MimeType:      mimeType,
+		FileSizeBytes: info.Size(),
+		SourceType:    sourceType,
+		SourceURL:     rawURL,
+		CoverURL:      coverURL,
+	}, destPath, true)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	writeJSON(w, http.StatusCreated, track)
+}
+
+func (s *Server) fetchAndSaveCoverURL(ctx context.Context, trackID, coverURL string) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, coverURL, nil)
+	if err != nil {
+		return
+	}
+	cli := &http.Client{Timeout: 15 * time.Second}
+	resp, err := cli.Do(req)
+	if err != nil {
+		return
+	}
+	defer resp.Body.Close()
+
+	ct := strings.ToLower(resp.Header.Get("Content-Type"))
+	if resp.StatusCode != http.StatusOK || !strings.HasPrefix(ct, "image/") {
+		return
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxCoverUploadBytes))
+	if err != nil || !audiotags.IsValidImageHeader(data) {
+		return
+	}
+	s.saveExtractedCover(trackID, data, false)
+}
+
+func (s *Server) handleImportFile(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxUploadBodyBytes)
+	if err := r.ParseMultipartForm(32 << 20); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid multipart form: "+err.Error())
+		return
+	}
+
+	file, header, err := r.FormFile("file")
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, "missing audio file field")
+		return
+	}
+	defer file.Close()
+
+	ext, ok := validateAudioExt(header.Filename)
+	if !ok {
+		writeJSONError(w, http.StatusBadRequest, "unsupported audio extension (allowed: .flac, .mp3, .m4a, .opus, .ogg, .wav)")
+		return
+	}
+
+	var trackNumber int
+	hasTrackNumber := false
+	if rawNum := strings.TrimSpace(r.FormValue("track_number")); rawNum != "" {
+		n, convErr := strconv.Atoi(rawNum)
+		if convErr != nil || n < 0 {
+			writeJSONError(w, http.StatusBadRequest, "track_number must be a non-negative integer")
+			return
+		}
+		trackNumber = n
+		hasTrackNumber = true
+	}
+
+	tmpPath, sizeBytes, err := s.saveStreamToTemp(file, ext, maxUploadBodyBytes)
+	if err != nil {
+		status := http.StatusInternalServerError
+		if errors.Is(err, errFileTooLarge) {
+			status = http.StatusBadRequest
+		}
+		writeJSONError(w, status, "failed to save audio file: "+err.Error())
+		return
+	}
+	cleanupTmp := true
+	defer func() {
+		if cleanupTmp {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	tags, _ := audiotags.ExtractFile(tmpPath)
+
+	artist := strings.TrimSpace(r.FormValue("artist"))
+	if artist == "" {
+		artist = tags.Artist
+	}
+	if artist == "" {
+		artist = "Unknown Artist"
+	}
+
+	title := strings.TrimSpace(r.FormValue("title"))
+	if title == "" {
+		title = tags.Title
+	}
+	if title == "" {
+		base := filepath.Base(header.Filename)
+		stem := strings.TrimSpace(strings.TrimSuffix(base, filepath.Ext(base)))
+		title = cleanFilenameTitle(stem, artist)
+		if title == "" {
+			title = "Untitled Track"
+		}
+	}
+
+	album := strings.TrimSpace(r.FormValue("album"))
+	if album == "" {
+		album = tags.Album
+	}
+
+	if !hasTrackNumber {
+		trackNumber = tags.TrackNumber
+	}
+
+	trackID := domain.GenerateTrackID(artist, title)
+	destPath := filepath.Join(s.cfg.AudioDir, trackID+"."+string(ext))
+	if err := moveFile(tmpPath, destPath); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "failed to save audio file: "+err.Error())
+		return
+	}
+	cleanupTmp = false
+
+	if len(tags.Picture) > 0 {
+		s.saveExtractedCover(trackID, tags.Picture, true)
+	}
+
+	track, err := s.persistTrackAndCache(r.Context(), domain.Track{
+		ID:            trackID,
+		Title:         title,
+		Artist:        artist,
+		Album:         album,
+		TrackNumber:   trackNumber,
+		FileExt:       ext,
+		MimeType:      ext.MimeType(),
+		FileSizeBytes: sizeBytes,
+		SourceType:    domain.SourceManual,
+	}, destPath, true)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	writeJSON(w, http.StatusCreated, track)
+}
+
+func (s *Server) handleImportZip(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxUploadBodyBytes)
+	if err := r.ParseMultipartForm(32 << 20); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid multipart form: "+err.Error())
+		return
+	}
+
+	file, header, err := r.FormFile("file")
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, "missing zip file field")
+		return
+	}
+	defer file.Close()
+
+	tmpZip, err := os.CreateTemp(s.cfg.TempDir, "import-*.zip")
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "failed to create temp zip: "+err.Error())
+		return
+	}
+	tmpZipPath := tmpZip.Name()
+	defer os.Remove(tmpZipPath)
+
+	zipSize, err := io.Copy(tmpZip, file)
+	if closeErr := tmpZip.Close(); closeErr != nil && err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "failed to buffer zip file: "+err.Error())
+		return
+	}
+
+	zf, err := os.Open(tmpZipPath)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "failed to open temp zip: "+err.Error())
+		return
+	}
+	defer zf.Close()
+
+	zr, err := zip.NewReader(zf, zipSize)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid zip archive: "+err.Error())
+		return
+	}
+
+	formAlbum := strings.TrimSpace(r.FormValue("album"))
+	defaultAlbum := formAlbum
+	if defaultAlbum == "" {
+		base := filepath.Base(header.Filename)
+		defaultAlbum = strings.TrimSpace(strings.TrimSuffix(base, filepath.Ext(base)))
+		if defaultAlbum == "" {
+			defaultAlbum = "Imported Album"
+		}
+	}
+	formArtist := strings.TrimSpace(r.FormValue("artist"))
+
+	type zipAudioEntry struct {
+		file *zip.File
+		ext  domain.FileExt
+	}
+	var entries []zipAudioEntry
+	for _, f := range zr.File {
+		if !isSafeZipPath(f.Name) {
+			writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("unsafe path in zip: %q", f.Name))
+			return
+		}
+		if f.FileInfo().IsDir() || shouldIgnoreZipEntry(f.Name) {
+			continue
+		}
+		ext, ok := validateAudioExt(f.Name)
+		if !ok {
+			continue
+		}
+		if f.UncompressedSize64 > maxZipEntryBytes {
+			writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("zip entry %q exceeds per-file size limit", f.Name))
+			return
+		}
+		entries = append(entries, zipAudioEntry{file: f, ext: ext})
+	}
+
+	if len(entries) == 0 {
+		writeJSONError(w, http.StatusBadRequest, "no valid audio files found in zip archive")
+		return
+	}
+
+	sort.Slice(entries, func(i, j int) bool {
+		return entries[i].file.Name < entries[j].file.Name
+	})
+
+	imported := make([]domain.Track, 0, len(entries))
+	for i, entry := range entries {
+		rc, err := entry.file.Open()
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("failed to read zip entry %q: %v", entry.file.Name, err))
+			return
+		}
+
+		tmpPath, sizeBytes, saveErr := s.saveStreamToTemp(rc, entry.ext, maxZipEntryBytes)
+		_ = rc.Close()
+		if saveErr != nil {
+			status := http.StatusInternalServerError
+			if errors.Is(saveErr, errFileTooLarge) {
+				status = http.StatusBadRequest
+			}
+			writeJSONError(w, status, fmt.Sprintf("failed to extract %q: %v", entry.file.Name, saveErr))
+			return
+		}
+
+		tags, _ := audiotags.ExtractFile(tmpPath)
+
+		artist := formArtist
+		if artist == "" {
+			artist = tags.Artist
+		}
+		if artist == "" {
+			artist = "Unknown Artist"
+		}
+
+		title := tags.Title
+		if title == "" {
+			base := path.Base(strings.ReplaceAll(entry.file.Name, "\\", "/"))
+			stem := strings.TrimSpace(strings.TrimSuffix(base, path.Ext(base)))
+			title = cleanFilenameTitle(stem, artist)
+			if title == "" {
+				title = fmt.Sprintf("Track %02d", i+1)
+			}
+		}
+
+		album := formAlbum
+		if album == "" {
+			album = tags.Album
+		}
+		if album == "" {
+			album = defaultAlbum
+		}
+
+		trackNumber := tags.TrackNumber
+		if trackNumber <= 0 {
+			trackNumber = i + 1
+		}
+
+		trackID := domain.GenerateTrackID(artist, title)
+		destPath := filepath.Join(s.cfg.AudioDir, trackID+"."+string(entry.ext))
+		if err := moveFile(tmpPath, destPath); err != nil {
+			_ = os.Remove(tmpPath)
+			writeJSONError(w, http.StatusInternalServerError, fmt.Sprintf("failed to store %q: %v", entry.file.Name, err))
+			return
+		}
+
+		if len(tags.Picture) > 0 {
+			s.saveExtractedCover(trackID, tags.Picture, true)
+		}
+
+		track, err := s.persistTrackAndCache(r.Context(), domain.Track{
+			ID:            trackID,
+			Title:         title,
+			Artist:        artist,
+			Album:         album,
+			TrackNumber:   trackNumber,
+			FileExt:       entry.ext,
+			MimeType:      entry.ext.MimeType(),
+			FileSizeBytes: sizeBytes,
+			SourceType:    domain.SourceManual,
+		}, destPath, true)
+		if err != nil {
+			writeJSONError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		imported = append(imported, *track)
+	}
+
+	respAlbum := defaultAlbum
+	if formAlbum == "" && len(imported) > 0 && imported[0].Album != "" {
+		respAlbum = imported[0].Album
+	}
+
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"album":  respAlbum,
+		"tracks": imported,
+	})
+}
+
+type importFolderRequest struct {
+	Path   string `json:"path"`
+	Artist string `json:"artist"`
+	Album  string `json:"album"`
+	Move   bool   `json:"move"`
+}
+
+var reReleaseTag = regexp.MustCompile(`\s*[\[\(](?:FLAC|MP3|AAC|ALAC|WEB|CD|VINYL|24BIT|16BIT|320|V0|LOSSLESS)[^\]\)]*[\]\)]\s*$`)
+
+func cleanFolderAlbumName(name string) string {
+	s := strings.TrimSpace(name)
+	for {
+		cleaned := strings.TrimSpace(reReleaseTag.ReplaceAllString(s, ""))
+		if cleaned == s || cleaned == "" {
+			break
+		}
+		s = cleaned
+	}
+	return s
+}
+
+func findFolderCover(dir string) []byte {
+	searchDirs := []string{dir}
+	if entries, err := os.ReadDir(dir); err == nil {
+		for _, e := range entries {
+			if !e.IsDir() {
+				continue
+			}
+			for _, sub := range []string{"covers", "cover", "artwork", "scans", "scan"} {
+				if strings.EqualFold(e.Name(), sub) {
+					searchDirs = append(searchDirs, filepath.Join(dir, e.Name()))
+					break
+				}
+			}
+		}
+	}
+
+	preferred := []string{"cover", "folder", "front", "album"}
+	var preferredPaths []string
+	var fallbackPaths []string
+
+	for _, sd := range searchDirs {
+		entries, err := os.ReadDir(sd)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			if e.IsDir() {
+				continue
+			}
+			ext := strings.ToLower(filepath.Ext(e.Name()))
+			switch ext {
+			case ".jpg", ".jpeg", ".png", ".webp", ".gif":
+			default:
+				continue
+			}
+			stem := strings.ToLower(strings.TrimSuffix(e.Name(), ext))
+			full := filepath.Join(sd, e.Name())
+			isPreferred := false
+			for _, p := range preferred {
+				if stem == p {
+					isPreferred = true
+					break
+				}
+			}
+			if isPreferred {
+				preferredPaths = append(preferredPaths, full)
+			} else {
+				fallbackPaths = append(fallbackPaths, full)
+			}
+		}
+	}
+
+	for _, p := range append(preferredPaths, fallbackPaths...) {
+		info, err := os.Stat(p)
+		if err != nil || info.Size() <= 0 || info.Size() > maxCoverUploadBytes {
+			continue
+		}
+		data, err := os.ReadFile(p)
+		if err == nil && audiotags.IsValidImageHeader(data) {
+			return data
+		}
+	}
+	return nil
+}
+
+func copyFile(src, dst string) error {
+	if src == dst {
+		return nil
+	}
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+
+	out, err := os.Create(dst)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		_ = out.Close()
+		_ = os.Remove(dst)
+		return err
+	}
+	return out.Close()
+}
+
+func (s *Server) handleImportFolder(w http.ResponseWriter, r *http.Request) {
+	var req importFolderRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid JSON payload: "+err.Error())
+		return
+	}
+
+	rootPath := strings.TrimSpace(req.Path)
+	if rootPath == "" {
+		writeJSONError(w, http.StatusBadRequest, "path is required")
+		return
+	}
+	rootPath = filepath.Clean(rootPath)
+	info, err := os.Stat(rootPath)
+	if err != nil || !info.IsDir() {
+		writeJSONError(w, http.StatusBadRequest, "path must be an existing directory on disk")
+		return
+	}
+
+	type folderAudio struct {
+		path string
+		ext  domain.FileExt
+	}
+	byDir := make(map[string][]folderAudio)
+	var dirs []string
+
+	walkErr := filepath.WalkDir(rootPath, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return nil
+		}
+		ext, ok := validateAudioExt(d.Name())
+		if !ok {
+			return nil
+		}
+		dir := filepath.Dir(p)
+		if _, exists := byDir[dir]; !exists {
+			dirs = append(dirs, dir)
+		}
+		byDir[dir] = append(byDir[dir], folderAudio{path: p, ext: ext})
+		return nil
+	})
+	if walkErr != nil {
+		writeJSONError(w, http.StatusBadRequest, "failed to scan folder: "+walkErr.Error())
+		return
+	}
+	if len(dirs) == 0 {
+		writeJSONError(w, http.StatusBadRequest, "no valid audio files found in folder")
+		return
+	}
+
+	sort.Strings(dirs)
+	formArtist := strings.TrimSpace(req.Artist)
+	formAlbum := strings.TrimSpace(req.Album)
+
+	imported := make([]domain.Track, 0)
+	for _, dir := range dirs {
+		files := byDir[dir]
+		sort.Slice(files, func(i, j int) bool {
+			return files[i].path < files[j].path
+		})
+
+		folderCover := findFolderCover(dir)
+		defaultAlbum := formAlbum
+		if defaultAlbum == "" {
+			defaultAlbum = cleanFolderAlbumName(filepath.Base(dir))
+		}
+
+		for i, f := range files {
+			tags, _ := audiotags.ExtractFile(f.path)
+
+			artist := formArtist
+			if artist == "" {
+				artist = tags.Artist
+			}
+			if artist == "" {
+				artist = "Unknown Artist"
+			}
+
+			album := formAlbum
+			if album == "" {
+				album = tags.Album
+			}
+			if album == "" {
+				album = defaultAlbum
+			}
+
+			title := tags.Title
+			if title == "" {
+				base := filepath.Base(f.path)
+				stem := strings.TrimSpace(strings.TrimSuffix(base, filepath.Ext(base)))
+				title = cleanFilenameTitle(stem, artist)
+				if title == "" {
+					title = "Untitled Track"
+				}
+			}
+
+			trackNumber := tags.TrackNumber
+			if trackNumber <= 0 {
+				trackNumber = i + 1
+			}
+
+			trackID := domain.GenerateTrackID(artist, title)
+			destPath := filepath.Join(s.cfg.AudioDir, trackID+"."+string(f.ext))
+
+			var transferErr error
+			if req.Move {
+				transferErr = moveFile(f.path, destPath)
+			} else {
+				transferErr = copyFile(f.path, destPath)
+			}
+			if transferErr != nil {
+				writeJSONError(w, http.StatusInternalServerError, fmt.Sprintf("failed to import %q: %v", f.path, transferErr))
+				return
+			}
+
+			st, statErr := os.Stat(destPath)
+			if statErr != nil {
+				writeJSONError(w, http.StatusInternalServerError, statErr.Error())
+				return
+			}
+
+			if len(tags.Picture) > 0 {
+				s.saveExtractedCover(trackID, tags.Picture, true)
+			} else if len(folderCover) > 0 {
+				s.saveExtractedCover(trackID, folderCover, false)
+			}
+
+			track, err := s.persistTrackAndCache(r.Context(), domain.Track{
+				ID:            trackID,
+				Title:         title,
+				Artist:        artist,
+				Album:         album,
+				TrackNumber:   trackNumber,
+				FileExt:       f.ext,
+				MimeType:      f.ext.MimeType(),
+				FileSizeBytes: st.Size(),
+				SourceType:    domain.SourceManual,
+			}, destPath, true)
+			if err != nil {
+				writeJSONError(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+			imported = append(imported, *track)
+		}
+	}
+
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"imported": len(imported),
+		"tracks":   imported,
+	})
+}
+
+// ── Track Editing, Cover, Hot-Swap Audio & Deletion ─────────────────────────
+
+type patchTrackRequest struct {
+	Title       *string `json:"title"`
+	Artist      *string `json:"artist"`
+	Album       *string `json:"album"`
+	TrackNumber *int    `json:"track_number"`
+	IsStarred   *bool   `json:"is_starred"`
+	CoverURL    *string `json:"cover_url"`
+}
+
+func (s *Server) handlePatchTrack(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		writeJSONError(w, http.StatusBadRequest, "missing track id")
+		return
+	}
+
+	track, err := s.store.GetTrackByID(r.Context(), id)
+	if err != nil {
+		if errors.Is(err, domain.ErrTrackNotFound) {
+			writeJSONError(w, http.StatusNotFound, "track not found")
+			return
+		}
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	var req patchTrackRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid JSON payload: "+err.Error())
+		return
+	}
+
+	if req.Title != nil {
+		trimmed := strings.TrimSpace(*req.Title)
+		if trimmed == "" {
+			writeJSONError(w, http.StatusBadRequest, "title cannot be empty")
+			return
+		}
+		track.Title = trimmed
+	}
+	if req.Artist != nil {
+		trimmed := strings.TrimSpace(*req.Artist)
+		if trimmed == "" {
+			writeJSONError(w, http.StatusBadRequest, "artist cannot be empty")
+			return
+		}
+		track.Artist = trimmed
+	}
+	if req.Album != nil {
+		track.Album = strings.TrimSpace(*req.Album)
+	}
+	if req.TrackNumber != nil {
+		if *req.TrackNumber < 0 {
+			writeJSONError(w, http.StatusBadRequest, "track_number must be non-negative")
+			return
+		}
+		track.TrackNumber = *req.TrackNumber
+	}
+	if req.CoverURL != nil {
+		track.CoverURL = strings.TrimSpace(*req.CoverURL)
+	}
+	track.UpdatedAt = time.Now().UTC()
+
+	if err := s.store.UpsertTrack(r.Context(), *track); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	if req.IsStarred != nil {
+		if err := s.store.SetTrackStarred(r.Context(), id, *req.IsStarred); err != nil {
+			writeJSONError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+	}
+
+	updated, err := s.store.GetTrackByID(r.Context(), id)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, updated)
+}
+
+func (s *Server) handleGetTrackCover(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		http.Error(w, "missing track id", http.StatusBadRequest)
+		return
+	}
+
+	for _, candidate := range s.coverPathsForID(id) {
+		data, err := os.ReadFile(candidate)
+		if err != nil || !audiotags.IsValidImageHeader(data) {
+			continue
+		}
+		w.Header().Set("Content-Type", http.DetectContentType(data))
+		_, _ = w.Write(data)
+		return
+	}
+
+	var audioCandidates []string
+	if cached, err := s.store.GetLocalCache(r.Context(), id); err == nil && cached != nil && cached.LocalPath != "" {
+		audioCandidates = append(audioCandidates, cached.LocalPath)
+	}
+	if track, err := s.store.GetTrackByID(r.Context(), id); err == nil && track != nil && track.FileExt != "" {
+		audioPath := filepath.Join(s.cfg.AudioDir, id+"."+string(track.FileExt))
+		if len(audioCandidates) == 0 || audioCandidates[0] != audioPath {
+			audioCandidates = append(audioCandidates, audioPath)
+		}
+	}
+
+	for _, audioPath := range audioCandidates {
+		if _, err := os.Stat(audioPath); err != nil {
+			continue
+		}
+		tags, err := audiotags.ExtractFile(audioPath)
+		if err != nil || len(tags.Picture) == 0 {
+			continue
+		}
+		s.saveExtractedCover(id, tags.Picture, true)
+		w.Header().Set("Content-Type", http.DetectContentType(tags.Picture))
+		_, _ = w.Write(tags.Picture)
+		return
+	}
+
+	http.NotFound(w, r)
+}
+
+func (s *Server) handleUploadTrackCover(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		writeJSONError(w, http.StatusBadRequest, "missing track id")
+		return
+	}
+
+	if _, err := s.store.GetTrackByID(r.Context(), id); err != nil {
+		if errors.Is(err, domain.ErrTrackNotFound) {
+			writeJSONError(w, http.StatusNotFound, "track not found")
+			return
+		}
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, maxCoverUploadBytes)
+	if err := r.ParseMultipartForm(8 << 20); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid multipart form: "+err.Error())
+		return
+	}
+
+	file, _, err := r.FormFile("file")
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, "missing cover file field")
+		return
+	}
+	defer file.Close()
+
+	data, err := io.ReadAll(io.LimitReader(file, maxCoverUploadBytes+1))
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, "failed to read cover file: "+err.Error())
+		return
+	}
+	if int64(len(data)) > maxCoverUploadBytes {
+		writeJSONError(w, http.StatusBadRequest, "cover image exceeds maximum size")
+		return
+	}
+	if !audiotags.IsValidImageHeader(data) {
+		writeJSONError(w, http.StatusBadRequest, "invalid image file: expected JPEG, PNG, WebP, or GIF")
+		return
+	}
+
+	s.removeTrackCoverFiles(id)
+	destPath := filepath.Join(s.cfg.CoversDir, id+".img")
+	if err := os.WriteFile(destPath, data, 0o644); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "failed to write cover file: "+err.Error())
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":   "ok",
+		"track_id": id,
+	})
+}
+
+func (s *Server) handleHotSwapAudio(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		writeJSONError(w, http.StatusBadRequest, "missing track id")
+		return
+	}
+
+	track, err := s.store.GetTrackByID(r.Context(), id)
+	if err != nil {
+		if errors.Is(err, domain.ErrTrackNotFound) {
+			writeJSONError(w, http.StatusNotFound, "track not found")
+			return
+		}
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, maxUploadBodyBytes)
+	if err := r.ParseMultipartForm(32 << 20); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid multipart form: "+err.Error())
+		return
+	}
+
+	file, header, err := r.FormFile("file")
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, "missing audio file field")
+		return
+	}
+	defer file.Close()
+
+	newExt, ok := validateAudioExt(header.Filename)
+	if !ok {
+		writeJSONError(w, http.StatusBadRequest, "unsupported audio extension (allowed: .flac, .mp3, .m4a, .opus, .ogg, .wav)")
+		return
+	}
+
+	oldCache, _ := s.store.GetLocalCache(r.Context(), id)
+	oldExtPath := ""
+	if track.FileExt != "" {
+		oldExtPath = filepath.Join(s.cfg.AudioDir, id+"."+string(track.FileExt))
+	}
+
+	destPath, sizeBytes, err := s.saveStreamToAudioDir(file, id, newExt, maxUploadBodyBytes)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "failed to save replacement audio: "+err.Error())
+		return
+	}
+
+	// Remove previous audio file if its path differs from the new destination.
+	if oldExtPath != "" && oldExtPath != destPath {
+		_ = os.Remove(oldExtPath)
+	}
+	if oldCache != nil && oldCache.LocalPath != "" && oldCache.LocalPath != destPath {
+		_ = os.Remove(oldCache.LocalPath)
+	}
+
+	if tags, tagErr := audiotags.ExtractFile(destPath); tagErr == nil && len(tags.Picture) > 0 {
+		s.saveExtractedCover(id, tags.Picture, false)
+	}
+
+	// Keep ID, IsStarred, AddedAt, and metadata intact; clear GDriveFileID on the struct.
+	// Note: store.UpsertTrack uses COALESCE(NULLIF(excluded.gdrive_file_id, ''), tracks.gdrive_file_id),
+	// so existing SQLite gdrive_file_id remains until overwritten by a future sync upload.
+	now := time.Now().UTC()
+	track.FileExt = newExt
+	track.MimeType = newExt.MimeType()
+	track.FileSizeBytes = sizeBytes
+	track.GDriveFileID = ""
+	track.UpdatedAt = now
+
+	if err := s.store.UpsertTrack(r.Context(), *track); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	isPinned := track.IsStarred || track.SourceType == domain.SourceManual
+	if oldCache != nil && oldCache.IsPinned {
+		isPinned = true
+	}
+	if err := s.store.UpsertLocalCache(r.Context(), domain.LocalCacheEntry{
+		TrackID:        id,
+		LocalPath:      destPath,
+		SizeBytes:      sizeBytes,
+		LastAccessedAt: now,
+		IsPinned:       isPinned,
+	}); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	updated, err := s.store.GetTrackByID(r.Context(), id)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	// Reflect cleared cloud audio reference in the response payload as well.
+	updated.GDriveFileID = ""
+	writeJSON(w, http.StatusOK, updated)
+}
+
+func (s *Server) handleDeleteTrack(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		writeJSONError(w, http.StatusBadRequest, "missing track id")
+		return
+	}
+
+	track, err := s.store.GetTrackByID(r.Context(), id)
+	if err != nil {
+		if errors.Is(err, domain.ErrTrackNotFound) {
+			writeJSONError(w, http.StatusNotFound, "track not found")
+			return
+		}
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	if cached, cErr := s.store.GetLocalCache(r.Context(), id); cErr == nil && cached != nil && cached.LocalPath != "" {
+		_ = os.Remove(cached.LocalPath)
+	}
+	if track.FileExt != "" {
+		_ = os.Remove(filepath.Join(s.cfg.AudioDir, id+"."+string(track.FileExt)))
+	}
+	s.removeTrackCoverFiles(id)
+
+	if err := s.store.DeleteTrack(r.Context(), id); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status": "deleted",
+		"id":     id,
+	})
+}
+
+// ── Albums ──────────────────────────────────────────────────────────────────
+
+type renameAlbumRequest struct {
+	OldAlbum string `json:"old_album"`
+	NewAlbum string `json:"new_album"`
+	Artist   string `json:"artist"`
+}
+
+func (s *Server) handleRenameAlbum(w http.ResponseWriter, r *http.Request) {
+	var req renameAlbumRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid JSON payload: "+err.Error())
+		return
+	}
+
+	oldAlbum := strings.TrimSpace(req.OldAlbum)
+	newAlbum := strings.TrimSpace(req.NewAlbum)
+	artist := strings.TrimSpace(req.Artist)
+	if oldAlbum == "" || newAlbum == "" {
+		writeJSONError(w, http.StatusBadRequest, "old_album and new_album are required")
+		return
+	}
+
+	tracks, err := s.store.ListAllTracks(r.Context())
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	updated := 0
+	now := time.Now().UTC()
+	for _, t := range tracks {
+		if t.Album != oldAlbum {
+			continue
+		}
+		t.Album = newAlbum
+		if artist != "" {
+			t.Artist = artist
+		}
+		t.UpdatedAt = now
+		if err := s.store.UpsertTrack(r.Context(), t); err != nil {
+			writeJSONError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		updated++
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"updated":   updated,
+		"old_album": oldAlbum,
+		"new_album": newAlbum,
+	})
+}
+
+func readUploadedCoverImage(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxCoverUploadBytes)
+	if err := r.ParseMultipartForm(8 << 20); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid multipart form: "+err.Error())
+		return nil, false
+	}
+
+	file, _, err := r.FormFile("file")
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, "missing cover file field")
+		return nil, false
+	}
+	defer file.Close()
+
+	data, err := io.ReadAll(io.LimitReader(file, maxCoverUploadBytes+1))
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, "failed to read cover file: "+err.Error())
+		return nil, false
+	}
+	if int64(len(data)) > maxCoverUploadBytes {
+		writeJSONError(w, http.StatusBadRequest, "cover image exceeds maximum size")
+		return nil, false
+	}
+	if !audiotags.IsValidImageHeader(data) {
+		writeJSONError(w, http.StatusBadRequest, "invalid image file (expected JPEG, PNG, WebP, or GIF)")
+		return nil, false
+	}
+	return data, true
+}
+
+func (s *Server) handleUploadAlbumCover(w http.ResponseWriter, r *http.Request) {
+	data, ok := readUploadedCoverImage(w, r)
+	if !ok {
+		return
+	}
+
+	album := strings.TrimSpace(r.FormValue("album"))
+	if album == "" {
+		writeJSONError(w, http.StatusBadRequest, "album is required")
+		return
+	}
+
+	tracks, err := s.store.ListAllTracks(r.Context())
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	now := time.Now().UTC()
+	updated := 0
+	for _, t := range tracks {
+		if !strings.EqualFold(t.Album, album) {
+			continue
+		}
+		for _, oldPath := range s.coverPathsForID(t.ID) {
+			_ = os.Remove(oldPath)
+		}
+		coverPath := filepath.Join(s.cfg.CoversDir, t.ID+".img")
+		if err := os.WriteFile(coverPath, data, 0o644); err != nil {
+			writeJSONError(w, http.StatusInternalServerError, "failed to save cover image: "+err.Error())
+			return
+		}
+		t.UpdatedAt = now
+		if err := s.store.UpsertTrack(r.Context(), t); err != nil {
+			writeJSONError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		updated++
+	}
+
+	if updated == 0 {
+		writeJSONError(w, http.StatusNotFound, "no tracks found for album")
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"album":        album,
+		"updated":      updated,
+		"content_type": http.DetectContentType(data),
+	})
+}
+
+type reorderTracksRequest struct {
+	TrackIDs []string `json:"track_ids"`
+	StartAt  int      `json:"start_at"`
+}
+
+func (s *Server) handleReorderTracks(w http.ResponseWriter, r *http.Request) {
+	var req reorderTracksRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid JSON payload: "+err.Error())
+		return
+	}
+	if len(req.TrackIDs) == 0 {
+		writeJSONError(w, http.StatusBadRequest, "track_ids is required")
+		return
+	}
+
+	startAt := req.StartAt
+	if startAt <= 0 {
+		startAt = 1
+	}
+
+	tracks := make([]domain.Track, 0, len(req.TrackIDs))
+	for _, rawID := range req.TrackIDs {
+		id := strings.TrimSpace(rawID)
+		if id == "" {
+			writeJSONError(w, http.StatusBadRequest, "track_ids cannot contain empty values")
+			return
+		}
+		t, err := s.store.GetTrackByID(r.Context(), id)
+		if err != nil {
+			if errors.Is(err, domain.ErrTrackNotFound) {
+				writeJSONError(w, http.StatusNotFound, fmt.Sprintf("track %q not found", id))
+				return
+			}
+			writeJSONError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		tracks = append(tracks, *t)
+	}
+
+	now := time.Now().UTC()
+	updated := 0
+	for i, t := range tracks {
+		t.TrackNumber = startAt + i
+		t.UpdatedAt = now
+		if err := s.store.UpsertTrack(r.Context(), t); err != nil {
+			writeJSONError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		updated++
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"updated": updated,
+	})
+}
+
+type stripTitlePrefixRequest struct {
+	Album  string `json:"album"`
+	Prefix string `json:"prefix"`
+}
+
+func (s *Server) handleStripTitlePrefix(w http.ResponseWriter, r *http.Request) {
+	var req stripTitlePrefixRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid JSON payload: "+err.Error())
+		return
+	}
+
+	albumFilter := strings.TrimSpace(req.Album)
+	customPrefix := strings.TrimSpace(req.Prefix)
+
+	tracks, err := s.store.ListAllTracks(r.Context())
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	updated := 0
+	now := time.Now().UTC()
+	for _, t := range tracks {
+		if albumFilter != "" && !strings.EqualFold(t.Album, albumFilter) {
+			continue
+		}
+
+		newTitle := strings.TrimSpace(t.Title)
+		if customPrefix != "" {
+			if len(newTitle) > len(customPrefix) && strings.EqualFold(newTitle[:len(customPrefix)], customPrefix) {
+				newTitle = strings.TrimSpace(newTitle[len(customPrefix):])
+			}
+		} else if t.Artist != "" && !strings.EqualFold(t.Artist, "Unknown Artist") {
+			newTitle = stripArtistDashPrefix(newTitle, t.Artist)
+		}
+
+		if newTitle == "" || newTitle == t.Title {
+			continue
+		}
+
+		t.Title = newTitle
+		t.UpdatedAt = now
+		if err := s.store.UpsertTrack(r.Context(), t); err != nil {
+			writeJSONError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		updated++
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"updated": updated,
+	})
+}
+
+// ── Playlists ───────────────────────────────────────────────────────────────
+
+type upsertPlaylistRequest struct {
+	ID       string   `json:"id"`
+	Name     string   `json:"name"`
+	Comment  string   `json:"comment"`
+	TrackIDs []string `json:"track_ids"`
+}
+
+func (s *Server) handleListPlaylists(w http.ResponseWriter, r *http.Request) {
+	pls, err := s.store.ListPlaylists(r.Context())
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if pls == nil {
+		pls = []domain.Playlist{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"playlists": pls})
+}
+
+func (s *Server) handleUpsertPlaylist(w http.ResponseWriter, r *http.Request) {
+	var req upsertPlaylistRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid JSON payload: "+err.Error())
+		return
+	}
+
+	name := strings.TrimSpace(req.Name)
+	if name == "" {
+		writeJSONError(w, http.StatusBadRequest, "playlist name is required")
+		return
+	}
+	id := strings.TrimSpace(req.ID)
+	if id == "" {
+		id = "pl_" + uuid.NewString()[:8]
+	}
+	trackIDs := req.TrackIDs
+	if trackIDs == nil {
+		trackIDs = []string{}
+	}
+
+	pl := domain.Playlist{
+		ID:        id,
+		Name:      name,
+		Comment:   strings.TrimSpace(req.Comment),
+		TrackIDs:  trackIDs,
+		UpdatedAt: time.Now().UTC(),
+	}
+	if err := s.store.UpsertPlaylist(r.Context(), pl); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	writeJSON(w, http.StatusCreated, pl)
+}
+
+func (s *Server) handleDeletePlaylist(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		writeJSONError(w, http.StatusBadRequest, "missing playlist id")
+		return
+	}
+	if err := s.store.DeletePlaylist(r.Context(), id); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status": "deleted",
+		"id":     id,
+	})
+}
+
+// ── Shared Helpers ──────────────────────────────────────────────────────────
+
+var errFileTooLarge = errors.New("file exceeds maximum allowed size")
+
+func (s *Server) persistTrackAndCache(ctx context.Context, track domain.Track, localPath string, pinned bool) (*domain.Track, error) {
+	now := time.Now().UTC()
+	if track.AddedAt.IsZero() {
+		track.AddedAt = now
+	}
+	track.UpdatedAt = now
+	if track.MimeType == "" {
+		track.MimeType = track.FileExt.MimeType()
+	}
+
+	if err := s.store.UpsertTrack(ctx, track); err != nil {
+		return nil, err
+	}
+	if err := s.store.UpsertLocalCache(ctx, domain.LocalCacheEntry{
+		TrackID:        track.ID,
+		LocalPath:      localPath,
+		SizeBytes:      track.FileSizeBytes,
+		LastAccessedAt: now,
+		IsPinned:       pinned,
+	}); err != nil {
+		return nil, err
+	}
+	return s.store.GetTrackByID(ctx, track.ID)
+}
+
+func (s *Server) saveStreamToTemp(r io.Reader, ext domain.FileExt, maxBytes int64) (string, int64, error) {
+	tmpFile, err := os.CreateTemp(s.cfg.TempDir, "audio-*."+string(ext))
+	if err != nil {
+		return "", 0, err
+	}
+	tmpPath := tmpFile.Name()
+	cleanupTmp := true
+	defer func() {
+		if cleanupTmp {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	n, err := io.Copy(tmpFile, io.LimitReader(r, maxBytes+1))
+	if closeErr := tmpFile.Close(); closeErr != nil && err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return "", 0, err
+	}
+	if n > maxBytes {
+		return "", 0, errFileTooLarge
+	}
+	cleanupTmp = false
+	return tmpPath, n, nil
+}
+
+func (s *Server) saveStreamToAudioDir(r io.Reader, trackID string, ext domain.FileExt, maxBytes int64) (string, int64, error) {
+	tmpPath, n, err := s.saveStreamToTemp(r, ext, maxBytes)
+	if err != nil {
+		return "", 0, err
+	}
+	destPath := filepath.Join(s.cfg.AudioDir, trackID+"."+string(ext))
+	if err := moveFile(tmpPath, destPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return "", 0, err
+	}
+	return destPath, n, nil
+}
+
+func (s *Server) hasCoverFile(id string) bool {
+	for _, p := range s.coverPathsForID(id) {
+		if _, err := os.Stat(p); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) saveExtractedCover(id string, data []byte, overwrite bool) {
+	if len(data) == 0 || !audiotags.IsValidImageHeader(data) {
+		return
+	}
+	if !overwrite && s.hasCoverFile(id) {
+		return
+	}
+	_ = os.WriteFile(filepath.Join(s.cfg.CoversDir, id+".img"), data, 0o644)
+}
+
+func (s *Server) coverPathsForID(id string) []string {
+	exts := []string{".img", ".jpg", ".jpeg", ".png", ".webp", ".gif"}
+	paths := make([]string, 0, len(exts))
+	for _, ext := range exts {
+		paths = append(paths, filepath.Join(s.cfg.CoversDir, id+ext))
+	}
+	return paths
+}
+
+func (s *Server) removeTrackCoverFiles(id string) {
+	for _, p := range s.coverPathsForID(id) {
+		_ = os.Remove(p)
+	}
+}
+
+var reLeadingTrackNum = regexp.MustCompile(`^\s*\d{1,2}\s*(?:[-–—.]\s*|\s+)`)
+
+// cleanFilenameTitle strips leading track numbers (e.g. "01 - ", "01. ", "1 ")
+// and known "<artist> - " / "<artist> — " prefixes from filename-derived titles.
+func cleanFilenameTitle(stem, artist string) string {
+	s := strings.TrimSpace(stem)
+	if s == "" {
+		return ""
+	}
+
+	stripTrackNum := func(in string) string {
+		if loc := reLeadingTrackNum.FindStringIndex(in); loc != nil {
+			if rest := strings.TrimSpace(in[loc[1]:]); rest != "" {
+				return rest
+			}
+		}
+		return in
+	}
+
+	s = stripTrackNum(s)
+	if artistTrimmed := strings.TrimSpace(artist); artistTrimmed != "" && !strings.EqualFold(artistTrimmed, "Unknown Artist") {
+		if stripped := stripArtistDashPrefix(s, artistTrimmed); stripped != "" && stripped != s {
+			s = stripTrackNum(stripped)
+		}
+	}
+	return strings.TrimSpace(s)
+}
+
+func stripArtistDashPrefix(title, artist string) string {
+	t := strings.TrimSpace(title)
+	a := strings.TrimSpace(artist)
+	if t == "" || a == "" || len(t) <= len(a) || !strings.EqualFold(t[:len(a)], a) {
+		return t
+	}
+	rest := strings.TrimLeft(t[len(a):], " \t")
+	for _, dash := range []string{"-", "—", "–"} {
+		if strings.HasPrefix(rest, dash) {
+			if candidate := strings.TrimSpace(strings.TrimPrefix(rest, dash)); candidate != "" {
+				return candidate
+			}
+			break
+		}
+	}
+	return t
+}
+
+func detectSourceType(rawURL string) domain.SourceType {
+	lower := strings.ToLower(rawURL)
+	if parsed, err := url.Parse(lower); err == nil {
+		host := parsed.Hostname()
+		switch {
+		case strings.Contains(host, "youtube.com"), strings.Contains(host, "youtu.be"):
+			return domain.SourceYouTube
+		case strings.Contains(host, "soundcloud.com"), strings.Contains(host, "sndcdn.com"):
+			return domain.SourceSoundCloud
+		case strings.Contains(host, "hitmos"), strings.Contains(host, "hitmo"):
+			return domain.SourceHitmos
+		case strings.Contains(host, "deezer.com"):
+			return domain.SourceDeezer
+		}
+	}
+	return domain.SourceYouTube
+}
+
+func validateAudioExt(filename string) (domain.FileExt, bool) {
+	rawExt := strings.ToLower(strings.TrimPrefix(filepath.Ext(filename), "."))
+	switch rawExt {
+	case "flac", "mp3", "m4a", "opus", "ogg", "wav":
+		return domain.NormalizeExt(rawExt), true
+	default:
+		return "", false
+	}
+}
+
+func isSafeZipPath(name string) bool {
+	if name == "" || strings.HasPrefix(name, "/") || strings.HasPrefix(name, "\\") || filepath.IsAbs(name) {
+		return false
+	}
+	slashed := strings.ReplaceAll(name, "\\", "/")
+	for _, seg := range strings.Split(slashed, "/") {
+		if seg == ".." {
+			return false
+		}
+	}
+	return true
+}
+
+func shouldIgnoreZipEntry(name string) bool {
+	slashed := strings.ReplaceAll(name, "\\", "/")
+	if strings.HasPrefix(slashed, "__MACOSX/") {
+		return true
+	}
+	base := path.Base(slashed)
+	return base == ".DS_Store" || strings.HasPrefix(base, "._")
+}
+
+func moveFile(src, dst string) error {
+	if src == dst {
+		return nil
+	}
+	if err := os.Rename(src, dst); err == nil {
+		return nil
+	}
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	out, err := os.Create(dst)
+	if err != nil {
+		_ = in.Close()
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		_ = out.Close()
+		_ = in.Close()
+		_ = os.Remove(dst)
+		return err
+	}
+	if err := out.Close(); err != nil {
+		_ = in.Close()
+		_ = os.Remove(dst)
+		return err
+	}
+	_ = in.Close()
+	_ = os.Remove(src)
+	return nil
+}
+
+func decodeJSON(r *http.Request, dst any) error {
+	defer r.Body.Close()
+	dec := json.NewDecoder(io.LimitReader(r.Body, 4<<20))
+	return dec.Decode(dst)
+}
+
+func writeJSON(w http.ResponseWriter, status int, payload any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(payload)
+}
+
+func writeJSONError(w http.ResponseWriter, status int, msg string) {
+	writeJSON(w, status, map[string]string{"error": msg})
+}
