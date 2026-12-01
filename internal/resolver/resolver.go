@@ -3,6 +3,7 @@ package resolver
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -250,4 +251,66 @@ func (a *Aggregator) downloadViaYTDLP(ctx context.Context, targetURL, destDir st
 	}
 
 	return "", "", errors.New("resolver: yt-dlp produced no audio file")
+}
+
+// InspectURL extracts metadata (title, artist, album, duration, thumbnail) for a direct media URL via yt-dlp.
+func (a *Aggregator) InspectURL(ctx context.Context, rawURL string) (domain.AudioCandidate, error) {
+	targetURL := strings.TrimSpace(rawURL)
+	if targetURL == "" {
+		return domain.AudioCandidate{}, errors.New("resolver: url is required")
+	}
+
+	bin := a.BinYTDLP
+	if bin == "" {
+		bin = "yt-dlp"
+	}
+
+	inspectCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+
+	args := []string{
+		"--no-playlist",
+		"--dump-single-json",
+		"--no-warnings",
+		"--js-runtimes", "deno,node",
+	}
+	if fileExists("cookies.txt") {
+		args = append(args, "--cookies", "cookies.txt")
+	} else if envCookies := strings.TrimSpace(os.Getenv("YTDLP_COOKIES")); envCookies != "" && fileExists(envCookies) {
+		args = append(args, "--cookies", envCookies)
+	}
+	args = append(args, targetURL)
+
+	cmd := exec.CommandContext(inspectCtx, bin, args...)
+	var stdoutBuf, stderrBuf bytes.Buffer
+	cmd.Stdout = &stdoutBuf
+	cmd.Stderr = &stderrBuf
+
+	if err := cmd.Run(); err != nil {
+		msg := strings.TrimSpace(stderrBuf.String())
+		if msg == "" {
+			msg = err.Error()
+		}
+		return domain.AudioCandidate{}, fmt.Errorf("resolver: yt-dlp inspect failed: %s", msg)
+	}
+
+	var e ytdlpEntry
+	if err := json.Unmarshal(bytes.TrimSpace(stdoutBuf.Bytes()), &e); err != nil {
+		return domain.AudioCandidate{}, fmt.Errorf("resolver: parse yt-dlp metadata: %w", err)
+	}
+
+	sourceType := domain.SourceYouTube
+	lowerURL := strings.ToLower(targetURL)
+	if strings.Contains(lowerURL, "soundcloud.com") {
+		sourceType = domain.SourceSoundCloud
+	}
+
+	cand, ok := parseYTDLPEntry(e, sourceType)
+	if !ok {
+		return domain.AudioCandidate{}, errors.New("resolver: yt-dlp returned empty title")
+	}
+	if cand.WebpageURL == "" {
+		cand.WebpageURL = targetURL
+	}
+	return cand, nil
 }

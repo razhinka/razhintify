@@ -1,6 +1,7 @@
 package resolver
 
 import (
+	"slices"
 	"bufio"
 	"bytes"
 	"context"
@@ -339,40 +340,11 @@ func (p *YTDLPProvider) Search(ctx context.Context, query string) ([]domain.Audi
 			continue
 		}
 
-		rawTitle := firstNonEmpty(e.Track, e.Title)
-		artist, title := splitArtistTitle(firstNonEmpty(e.Artist, e.Uploader), rawTitle)
-		if title == "" {
+		cand, ok := parseYTDLPEntry(e, p.SourceType)
+		if !ok {
 			continue
 		}
-
-		pageURL := e.WebpageURL
-		if pageURL == "" && isHTTPURL(e.URL) && !isImageURL(e.URL) {
-			pageURL = e.URL
-		}
-		if pageURL == "" && p.SourceType == domain.SourceYouTube && e.ID != "" {
-			pageURL = "https://www.youtube.com/watch?v=" + e.ID
-		}
-
-		thumb := e.Thumbnail
-		if thumb == "" && len(e.Thumbnails) > 0 {
-			for i := len(e.Thumbnails) - 1; i >= 0; i-- {
-				if isHTTPURL(e.Thumbnails[i].URL) {
-					thumb = e.Thumbnails[i].URL
-					break
-				}
-			}
-		}
-
-		candidates = append(candidates, domain.AudioCandidate{
-			Provider:     p.SourceType,
-			Title:        title,
-			Artist:       artist,
-			Album:        strings.TrimSpace(e.Album),
-			DurationSec:  parseDurationSec(e.Duration),
-			WebpageURL:   pageURL,
-			DownloadURL:  pageURL,
-			ThumbnailURL: thumb,
-		})
+		candidates = append(candidates, cand)
 
 		if p.Limit > 0 && len(candidates) >= p.Limit {
 			break
@@ -391,4 +363,41 @@ func (p *YTDLPProvider) Search(ctx context.Context, query string) ([]domain.Audi
 		return nil, fmt.Errorf("yt-dlp (%s) search failed: %s", p.SourceType, errMsg)
 	}
 	return nil, nil
+}
+
+func parseYTDLPEntry(e ytdlpEntry, sourceType domain.SourceType) (domain.AudioCandidate, bool) {
+	rawTitle := firstNonEmpty(e.Track, e.Title)
+	artist, title := splitArtistTitle(firstNonEmpty(e.Artist, e.Uploader), rawTitle)
+	if title == "" {
+		return domain.AudioCandidate{}, false
+	}
+
+	pageURL := e.WebpageURL
+	if pageURL == "" && isHTTPURL(e.URL) && !isImageURL(e.URL) {
+		pageURL = e.URL
+	}
+	if pageURL == "" && sourceType == domain.SourceYouTube && e.ID != "" {
+		pageURL = "https://www.youtube.com/watch?v=" + e.ID
+	}
+
+	thumb := e.Thumbnail
+	if thumb == "" && len(e.Thumbnails) > 0 {
+		for _, v := range slices.Backward(e.Thumbnails) {
+			if isHTTPURL(v.URL) {
+				thumb = v.URL
+				break
+			}
+		}
+	}
+
+	return domain.AudioCandidate{
+		Provider:     sourceType,
+		Title:        title,
+		Artist:       artist,
+		Album:        strings.TrimSpace(e.Album),
+		DurationSec:  parseDurationSec(e.Duration),
+		WebpageURL:   pageURL,
+		DownloadURL:  pageURL,
+		ThumbnailURL: thumb,
+	}, true
 }
