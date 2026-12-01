@@ -1,0 +1,419 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"razhintify/internal/admin"
+	"razhintify/internal/domain"
+	"razhintify/internal/gdrive"
+	"razhintify/internal/resolver"
+	"razhintify/internal/store"
+	"razhintify/internal/subsonic"
+)
+
+const (
+	initialSyncDelay   = 3 * time.Second
+	coverFetchTimeout  = 20 * time.Second
+	maxCoverBytes      = 20 * 1024 * 1024
+	httpShutdownTimout = 10 * time.Second
+)
+
+var coverHTTPClient = &http.Client{Timeout: coverFetchTimeout}
+
+func main() {
+	gdriveAuth := flag.Bool("gdrive-auth", false, "Run interactive Google Drive OAuth2 authorization and exit")
+	dbPath := flag.String("db", "music.db", "Path to SQLite database file")
+	subsonicAddr := flag.String("subsonic-addr", ":4040", "Listen address for Subsonic API server")
+	adminAddr := flag.String("admin-addr", ":4041", "Listen address for Web Library Studio server")
+	credentialsPath := flag.String("credentials", "credentials.json", "Path to Google OAuth2 credentials JSON")
+	tokenPath := flag.String("token", "gdrive_token.json", "Path to Google OAuth2 token JSON")
+	cacheDir := flag.String("cache-dir", "cache", "Base directory for audio, cover, and temp caches")
+	maxCacheMB := flag.Int64("max-cache-mb", 4096, "Maximum unpinned local cache size in MiB (<= 0 disables eviction)")
+	syncInterval := flag.Duration("sync-interval", 2*time.Minute, "Interval between background Google Drive sync cycles")
+	flag.Parse()
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	if *gdriveAuth {
+		cfg, err := gdrive.LoadOAuthConfig(*credentialsPath)
+		if err != nil {
+			log.Fatalf("[Daemon] load Google OAuth config: %v", err)
+		}
+		if _, err := gdrive.RunInteractiveAuth(ctx, cfg, *tokenPath); err != nil {
+			log.Fatalf("[Daemon] Google Drive interactive auth failed: %v", err)
+		}
+		log.Printf("[Daemon] Google Drive token saved to %s", *tokenPath)
+		return
+	}
+
+	repo, err := store.New(*dbPath)
+	if err != nil {
+		log.Fatalf("[Daemon] open sqlite store %q: %v", *dbPath, err)
+	}
+	defer func() {
+		if err := repo.DB().Close(); err != nil {
+			log.Printf("[Daemon] close sqlite db: %v", err)
+		}
+	}()
+
+	cloud := initCloudSync(ctx, *credentialsPath, *tokenPath)
+
+	res := resolver.NewAggregator(
+		resolver.NewYouTubeProvider(),
+		resolver.NewSoundCloudProvider(),
+		resolver.NewHitmosProvider("", nil),
+		resolver.NewDeezerProvider(nil),
+	)
+
+	audioDir := filepath.Join(*cacheDir, "audio")
+	coversDir := filepath.Join(*cacheDir, "covers")
+	tempDir := filepath.Join(*cacheDir, "tmp")
+
+	subsonicSrv, err := subsonic.NewServer(subsonic.Config{
+		AudioDir:  audioDir,
+		CoversDir: coversDir,
+		TempDir:   tempDir,
+	}, repo, res, cloud)
+	if err != nil {
+		log.Fatalf("[Daemon] init Subsonic server: %v", err)
+	}
+
+	adminSrv, err := admin.NewServer(admin.Config{
+		AudioDir:  audioDir,
+		CoversDir: coversDir,
+		TempDir:   tempDir,
+	}, repo, res, cloud)
+	if err != nil {
+		log.Fatalf("[Daemon] init Admin server: %v", err)
+	}
+
+	subsonicHTTP := &http.Server{
+		Addr:              *subsonicAddr,
+		Handler:           subsonicSrv,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	adminHTTP := &http.Server{
+		Addr:              *adminAddr,
+		Handler:           adminSrv,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+
+	maxCacheBytes := *maxCacheMB * 1024 * 1024
+
+	var wg sync.WaitGroup
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		runSyncWorker(ctx, repo, cloud, audioDir, coversDir, maxCacheBytes, *syncInterval)
+	}()
+
+	serveErrCh := make(chan error, 2)
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		log.Printf("[Daemon] Subsonic API listening on %s", *subsonicAddr)
+		if err := subsonicHTTP.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			serveErrCh <- fmt.Errorf("subsonic server: %w", err)
+		}
+	}()
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		log.Printf("[Daemon] Web Library Studio listening on %s", *adminAddr)
+		if err := adminHTTP.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			serveErrCh <- fmt.Errorf("admin server: %w", err)
+		}
+	}()
+
+	select {
+	case <-ctx.Done():
+		log.Printf("[Daemon] shutdown signal received")
+	case err := <-serveErrCh:
+		log.Printf("[Daemon] HTTP server error: %v", err)
+		stop()
+	}
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), httpShutdownTimout)
+	defer cancel()
+
+	if err := subsonicHTTP.Shutdown(shutdownCtx); err != nil {
+		log.Printf("[Daemon] Subsonic server shutdown error: %v", err)
+	}
+	if err := adminHTTP.Shutdown(shutdownCtx); err != nil {
+		log.Printf("[Daemon] Admin server shutdown error: %v", err)
+	}
+
+	wg.Wait()
+	log.Printf("[Daemon] shutdown complete")
+}
+
+func initCloudSync(ctx context.Context, credentialsPath, tokenPath string) domain.CloudSyncProvider {
+	if !regularFileExists(credentialsPath) || !regularFileExists(tokenPath) {
+		log.Printf("[Sync] Google Drive sync is disabled (credentials=%q, token=%q missing; run with -gdrive-auth to authorize)", credentialsPath, tokenPath)
+		return nil
+	}
+
+	httpClient, err := gdrive.NewHTTPClientFromFiles(ctx, credentialsPath, tokenPath)
+	if err != nil {
+		log.Printf("[Sync] failed to initialize Google Drive OAuth client (%v); falling back to local-only mode", err)
+		return nil
+	}
+
+	client := gdrive.NewClient(httpClient)
+	initCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+
+	if err := client.EnsureFolderStructure(initCtx); err != nil {
+		log.Printf("[Sync] failed to ensure Google Drive folder structure (%v); falling back to local-only mode", err)
+		return nil
+	}
+
+	log.Printf("[Sync] Google Drive sync enabled")
+	return client
+}
+
+func regularFileExists(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && !info.IsDir()
+}
+
+func runSyncWorker(
+	ctx context.Context,
+	repo domain.StorageRepository,
+	cloud domain.CloudSyncProvider,
+	audioDir string,
+	coversDir string,
+	maxCacheBytes int64,
+	interval time.Duration,
+) {
+	if interval <= 0 {
+		interval = 2 * time.Minute
+	}
+
+	timer := time.NewTimer(initialSyncDelay)
+	select {
+	case <-ctx.Done():
+		timer.Stop()
+		return
+	case <-timer.C:
+	}
+
+	runSyncCycle(ctx, repo, cloud, audioDir, coversDir, maxCacheBytes)
+
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			runSyncCycle(ctx, repo, cloud, audioDir, coversDir, maxCacheBytes)
+		}
+	}
+}
+
+func runSyncCycle(
+	ctx context.Context,
+	repo domain.StorageRepository,
+	cloud domain.CloudSyncProvider,
+	audioDir string,
+	coversDir string,
+	maxCacheBytes int64,
+) {
+	if repo == nil {
+		return
+	}
+
+	if cloud != nil {
+		syncUnsyncedStarredTracks(ctx, repo, cloud, audioDir, coversDir)
+		pullMobilePlayEvents(ctx, repo, cloud)
+		publishCatalogSnapshot(ctx, repo, cloud)
+	}
+
+	if maxCacheBytes > 0 {
+		evictCache(ctx, repo, maxCacheBytes)
+	}
+}
+
+func syncUnsyncedStarredTracks(
+	ctx context.Context,
+	repo domain.StorageRepository,
+	cloud domain.CloudSyncProvider,
+	audioDir string,
+	coversDir string,
+) {
+	tracks, err := repo.ListUnsyncedStarredTracks(ctx)
+	if err != nil {
+		log.Printf("[Sync] list unsynced starred tracks: %v", err)
+		return
+	}
+
+	for _, t := range tracks {
+		if ctx.Err() != nil {
+			return
+		}
+
+		localPath, ok := resolveLocalAudioPath(ctx, repo, audioDir, t)
+		if !ok {
+			log.Printf("[Sync] skip track %s (%s - %s): local audio file missing", t.ID, t.Artist, t.Title)
+			continue
+		}
+
+		fileID, sizeBytes, err := cloud.UploadTrackAudio(ctx, t.ID, localPath, t.FileExt)
+		if err != nil {
+			log.Printf("[Sync] upload track audio %s: %v", t.ID, err)
+			continue
+		}
+		t.GDriveFileID = fileID
+		if t.FileSizeBytes == 0 && sizeBytes > 0 {
+			t.FileSizeBytes = sizeBytes
+		}
+
+		if t.GDriveCoverID == "" {
+			if coverID, err := uploadTrackCover(ctx, cloud, coversDir, t); err != nil {
+				log.Printf("[Sync] upload cover for track %s: %v", t.ID, err)
+			} else if coverID != "" {
+				t.GDriveCoverID = coverID
+			}
+		}
+
+		t.UpdatedAt = time.Now().UTC()
+		if err := repo.UpsertTrack(ctx, t); err != nil {
+			log.Printf("[Sync] persist synced track %s: %v", t.ID, err)
+		}
+	}
+}
+
+func resolveLocalAudioPath(ctx context.Context, repo domain.StorageRepository, audioDir string, t domain.Track) (string, bool) {
+	if entry, err := repo.GetLocalCache(ctx, t.ID); err == nil && entry != nil && entry.LocalPath != "" {
+		if regularFileExists(entry.LocalPath) {
+			return entry.LocalPath, true
+		}
+	}
+
+	ext := domain.NormalizeExt(string(t.FileExt))
+	if ext != "" && audioDir != "" {
+		candidate := filepath.Join(audioDir, fmt.Sprintf("%s.%s", t.ID, ext))
+		if regularFileExists(candidate) {
+			return candidate, true
+		}
+	}
+
+	return "", false
+}
+
+func uploadTrackCover(ctx context.Context, cloud domain.CloudSyncProvider, coversDir string, t domain.Track) (string, error) {
+	if coversDir != "" {
+		for _, ext := range []string{".img", ".jpg", ".jpeg", ".png", ".webp"} {
+			p := filepath.Join(coversDir, t.ID+ext)
+			if !regularFileExists(p) {
+				continue
+			}
+			f, err := os.Open(p)
+			if err != nil {
+				return "", fmt.Errorf("open local cover %s: %w", p, err)
+			}
+			coverID, uploadErr := cloud.UploadCoverImage(ctx, t.ID, f)
+			_ = f.Close()
+			return coverID, uploadErr
+		}
+	}
+
+	coverURL := strings.TrimSpace(t.CoverURL)
+	if coverURL == "" {
+		return "", nil
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, coverURL, nil)
+	if err != nil {
+		return "", fmt.Errorf("build cover request: %w", err)
+	}
+	resp, err := coverHTTPClient.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("fetch cover URL: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", fmt.Errorf("cover URL returned status %d", resp.StatusCode)
+	}
+
+	contentType := strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Type")))
+	if !strings.HasPrefix(contentType, "image/") {
+		return "", fmt.Errorf("cover URL returned non-image Content-Type %q", contentType)
+	}
+
+	return cloud.UploadCoverImage(ctx, t.ID, io.LimitReader(resp.Body, maxCoverBytes))
+}
+
+func pullMobilePlayEvents(ctx context.Context, repo domain.StorageRepository, cloud domain.CloudSyncProvider) {
+	events, err := cloud.PullAndAckPlayEvents(ctx)
+	if err != nil {
+		log.Printf("[Sync] pull mobile play events: %v", err)
+		return
+	}
+	if len(events) == 0 {
+		return
+	}
+	inserted, err := repo.InsertPlayEvents(ctx, events)
+	if err != nil {
+		log.Printf("[Sync] insert mobile play events: %v", err)
+		return
+	}
+	log.Printf("[Sync] ingested %d/%d mobile play events", inserted, len(events))
+}
+
+func publishCatalogSnapshot(ctx context.Context, repo domain.StorageRepository, cloud domain.CloudSyncProvider) {
+	tracks, err := repo.ListAllTracks(ctx)
+	if err != nil {
+		log.Printf("[Sync] list tracks for manifest: %v", err)
+		return
+	}
+	playlists, err := repo.ListPlaylists(ctx)
+	if err != nil {
+		log.Printf("[Sync] list playlists for manifest: %v", err)
+		return
+	}
+
+	manifest := domain.CatalogManifest{
+		SchemaVersion: domain.SchemaVersion,
+		GeneratedAt:   time.Now().UTC(),
+		TotalTracks:   len(tracks),
+		Tracks:        tracks,
+		Playlists:     playlists,
+	}
+	if err := cloud.PublishCatalogManifest(ctx, manifest); err != nil {
+		log.Printf("[Sync] publish catalog manifest: %v", err)
+	}
+}
+
+func evictCache(ctx context.Context, repo domain.StorageRepository, maxCacheBytes int64) {
+	removed, err := repo.EvictLRUCache(ctx, maxCacheBytes)
+	if err != nil {
+		log.Printf("[Cache] LRU eviction failed: %v", err)
+		return
+	}
+	for _, p := range removed {
+		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+			log.Printf("[Cache] remove evicted file %s: %v", p, err)
+		}
+	}
+}
