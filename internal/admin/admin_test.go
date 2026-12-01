@@ -1169,3 +1169,70 @@ func TestImportLocalFolder_TorrentStructureAndCover(t *testing.T) {
 		t.Fatalf("expected 400 for missing folder, got %d", badRec.Code)
 	}
 }
+
+func TestImportFile_PopulatesDuration(t *testing.T) {
+	srv, repo := newTestServer(t, nil)
+
+	// 1. Valid minimal FLAC: 44100 Hz, 441000 samples -> 10 seconds
+	var flacBuf bytes.Buffer
+	flacBuf.WriteString("fLaC")
+	flacBuf.Write([]byte{0x80, 0x00, 0x00, 34})
+	var streamInfo [34]byte
+	packed := (uint64(44100) << 44) | (uint64(1) << 41) | (uint64(15) << 36) | uint64(441000)
+	binary.BigEndian.PutUint64(streamInfo[10:18], packed)
+	flacBuf.Write(streamInfo[:])
+
+	flacReq := newMultipartRequest(t, http.MethodPost, "/api/import/file", "file", "duration_test.flac", flacBuf.Bytes(), map[string]string{
+		"title":  "FLAC Duration",
+		"artist": "Probe Artist",
+	})
+	flacRec := httptest.NewRecorder()
+	srv.ServeHTTP(flacRec, flacReq)
+	if flacRec.Code != http.StatusCreated {
+		t.Fatalf("POST /api/import/file (flac): status=%d body=%s", flacRec.Code, flacRec.Body.String())
+	}
+	var flacTrack domain.Track
+	if err := json.Unmarshal(flacRec.Body.Bytes(), &flacTrack); err != nil {
+		t.Fatalf("unmarshal flac track: %v", err)
+	}
+	if flacTrack.DurationSec != 10 {
+		t.Fatalf("flac DurationSec=%d, want 10", flacTrack.DurationSec)
+	}
+	storedFLAC, err := repo.GetTrackByID(context.Background(), flacTrack.ID)
+	if err != nil || storedFLAC.DurationSec != 10 {
+		t.Fatalf("stored flac DurationSec=%v err=%v, want 10", storedFLAC, err)
+	}
+
+	// 2. Valid minimal WAV: byteRate 176400, dataSize 882000 -> 5 seconds
+	var wavBuf bytes.Buffer
+	wavBuf.WriteString("RIFF")
+	_ = binary.Write(&wavBuf, binary.LittleEndian, uint32(36+882000))
+	wavBuf.WriteString("WAVE")
+	wavBuf.WriteString("fmt ")
+	_ = binary.Write(&wavBuf, binary.LittleEndian, uint32(16))
+	_ = binary.Write(&wavBuf, binary.LittleEndian, uint16(1))
+	_ = binary.Write(&wavBuf, binary.LittleEndian, uint16(2))
+	_ = binary.Write(&wavBuf, binary.LittleEndian, uint32(44100))
+	_ = binary.Write(&wavBuf, binary.LittleEndian, uint32(176400))
+	_ = binary.Write(&wavBuf, binary.LittleEndian, uint16(4))
+	_ = binary.Write(&wavBuf, binary.LittleEndian, uint16(16))
+	wavBuf.WriteString("data")
+	_ = binary.Write(&wavBuf, binary.LittleEndian, uint32(882000))
+
+	wavReq := newMultipartRequest(t, http.MethodPost, "/api/import/file", "file", "duration_test.wav", wavBuf.Bytes(), map[string]string{
+		"title":  "WAV Duration",
+		"artist": "Probe Artist",
+	})
+	wavRec := httptest.NewRecorder()
+	srv.ServeHTTP(wavRec, wavReq)
+	if wavRec.Code != http.StatusCreated {
+		t.Fatalf("POST /api/import/file (wav): status=%d body=%s", wavRec.Code, wavRec.Body.String())
+	}
+	var wavTrack domain.Track
+	if err := json.Unmarshal(wavRec.Body.Bytes(), &wavTrack); err != nil {
+		t.Fatalf("unmarshal wav track: %v", err)
+	}
+	if wavTrack.DurationSec != 5 {
+		t.Fatalf("wav DurationSec=%d, want 5", wavTrack.DurationSec)
+	}
+}

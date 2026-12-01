@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"razhintify/internal/admin"
+	"razhintify/internal/audiotags"
 	"razhintify/internal/domain"
 	"razhintify/internal/gdrive"
 	"razhintify/internal/resolver"
@@ -115,6 +116,12 @@ func main() {
 	maxCacheBytes := *maxCacheMB * 1024 * 1024
 
 	var wg sync.WaitGroup
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		backfillMissingDurations(ctx, repo, audioDir)
+	}()
 
 	wg.Add(1)
 	go func() {
@@ -318,6 +325,47 @@ func resolveLocalAudioPath(ctx context.Context, repo domain.StorageRepository, a
 	}
 
 	return "", false
+}
+
+func backfillMissingDurations(ctx context.Context, repo domain.StorageRepository, audioDir string) {
+	if repo == nil {
+		return
+	}
+
+	tracks, err := repo.ListAllTracks(ctx)
+	if err != nil {
+		log.Printf("[Backfill] list tracks: %v", err)
+		return
+	}
+
+	updated := 0
+	for _, t := range tracks {
+		if ctx.Err() != nil {
+			return
+		}
+		if t.DurationSec > 0 {
+			continue
+		}
+		localPath, ok := resolveLocalAudioPath(ctx, repo, audioDir, t)
+		if !ok {
+			continue
+		}
+		dur := audiotags.ProbeDurationSec(ctx, localPath)
+		if dur <= 0 {
+			continue
+		}
+		t.DurationSec = dur
+		t.UpdatedAt = time.Now().UTC()
+		if err := repo.UpsertTrack(ctx, t); err != nil {
+			log.Printf("[Backfill] update duration for track %s: %v", t.ID, err)
+			continue
+		}
+		updated++
+	}
+
+	if updated > 0 {
+		log.Printf("[Backfill] populated duration for %d tracks", updated)
+	}
 }
 
 func uploadTrackCover(ctx context.Context, cloud domain.CloudSyncProvider, coversDir string, t domain.Track) (string, error) {

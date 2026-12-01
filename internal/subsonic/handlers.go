@@ -570,8 +570,16 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 	if cached, err := s.store.GetLocalCache(ctx, canonicalID); err == nil && cached != nil {
 		if info, statErr := os.Stat(cached.LocalPath); statErr == nil && !info.IsDir() && info.Size() > 0 {
 			_ = s.store.TouchLocalCache(ctx, canonicalID)
-			if t, tErr := s.store.GetTrackByID(ctx, canonicalID); tErr == nil && t.MimeType != "" {
-				w.Header().Set("Content-Type", t.MimeType)
+			if t, tErr := s.store.GetTrackByID(ctx, canonicalID); tErr == nil {
+				if t.DurationSec == 0 {
+					if dur := audiotags.ProbeDurationSec(ctx, cached.LocalPath); dur > 0 {
+						t.DurationSec = dur
+						_ = s.store.UpsertTrack(ctx, *t)
+					}
+				}
+				if t.MimeType != "" {
+					w.Header().Set("Content-Type", t.MimeType)
+				}
 			}
 			http.ServeFile(w, r, cached.LocalPath)
 			return
@@ -589,6 +597,12 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 				var e domain.FileExt
 				if t, tErr := s.store.GetTrackByID(dlCtx, canonicalID); tErr == nil {
 					e = t.FileExt
+					if t.DurationSec == 0 {
+						if dur := audiotags.ProbeDurationSec(dlCtx, cached.LocalPath); dur > 0 {
+							t.DurationSec = dur
+							_ = s.store.UpsertTrack(dlCtx, *t)
+						}
+					}
 				}
 				return cached.LocalPath, e, nil
 			}
@@ -611,6 +625,12 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 				writeErr := writeReaderToFile(rc, destPath)
 				_ = rc.Close()
 				if writeErr == nil {
+					if existingTrack.DurationSec == 0 {
+						if dur := audiotags.ProbeDurationSec(dlCtx, destPath); dur > 0 {
+							existingTrack.DurationSec = dur
+							_ = s.store.UpsertTrack(dlCtx, *existingTrack)
+						}
+					}
 					if info, sErr := os.Stat(destPath); sErr == nil {
 						_ = s.store.UpsertLocalCache(dlCtx, domain.LocalCacheEntry{
 							TrackID:        canonicalID,
@@ -695,6 +715,9 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 			}
 			track.GDriveFileID = existingTrack.GDriveFileID
 			track.GDriveCoverID = existingTrack.GDriveCoverID
+		}
+		if track.DurationSec == 0 {
+			track.DurationSec = audiotags.ProbeDurationSec(dlCtx, destPath)
 		}
 		if err := s.store.UpsertTrack(dlCtx, track); err != nil {
 			return "", "", err

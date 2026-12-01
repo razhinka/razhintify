@@ -215,6 +215,10 @@ func (s *Server) handleImportURL(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if durationSec == 0 {
+		durationSec = audiotags.ProbeDurationSec(r.Context(), destPath)
+	}
+
 	track, err := s.persistTrackAndCache(r.Context(), domain.Track{
 		ID:            trackID,
 		Title:         title,
@@ -351,12 +355,15 @@ func (s *Server) handleImportFile(w http.ResponseWriter, r *http.Request) {
 		s.saveExtractedCover(trackID, tags.Picture, true)
 	}
 
+	durationSec := audiotags.ProbeDurationSec(r.Context(), destPath)
+
 	track, err := s.persistTrackAndCache(r.Context(), domain.Track{
 		ID:            trackID,
 		Title:         title,
 		Artist:        artist,
 		Album:         album,
 		TrackNumber:   trackNumber,
+		DurationSec:   durationSec,
 		FileExt:       ext,
 		MimeType:      ext.MimeType(),
 		FileSizeBytes: sizeBytes,
@@ -522,12 +529,15 @@ func (s *Server) handleImportZip(w http.ResponseWriter, r *http.Request) {
 			s.saveExtractedCover(trackID, tags.Picture, true)
 		}
 
+		durationSec := audiotags.ProbeDurationSec(r.Context(), destPath)
+
 		track, err := s.persistTrackAndCache(r.Context(), domain.Track{
 			ID:            trackID,
 			Title:         title,
 			Artist:        artist,
 			Album:         album,
 			TrackNumber:   trackNumber,
+			DurationSec:   durationSec,
 			FileExt:       entry.ext,
 			MimeType:      entry.ext.MimeType(),
 			FileSizeBytes: sizeBytes,
@@ -789,12 +799,15 @@ func (s *Server) handleImportFolder(w http.ResponseWriter, r *http.Request) {
 				s.saveExtractedCover(trackID, folderCover, false)
 			}
 
+			durationSec := audiotags.ProbeDurationSec(r.Context(), destPath)
+
 			track, err := s.persistTrackAndCache(r.Context(), domain.Track{
 				ID:            trackID,
 				Title:         title,
 				Artist:        artist,
 				Album:         album,
 				TrackNumber:   trackNumber,
+				DurationSec:   durationSec,
 				FileExt:       f.ext,
 				MimeType:      f.ext.MimeType(),
 				FileSizeBytes: st.Size(),
@@ -1064,6 +1077,9 @@ func (s *Server) handleHotSwapAudio(w http.ResponseWriter, r *http.Request) {
 	// Note: store.UpsertTrack uses COALESCE(NULLIF(excluded.gdrive_file_id, ''), tracks.gdrive_file_id),
 	// so existing SQLite gdrive_file_id remains until overwritten by a future sync upload.
 	now := time.Now().UTC()
+	if track.DurationSec == 0 {
+		track.DurationSec = audiotags.ProbeDurationSec(r.Context(), destPath)
+	}
 	track.FileExt = newExt
 	track.MimeType = newExt.MimeType()
 	track.FileSizeBytes = sizeBytes
