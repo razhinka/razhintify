@@ -647,17 +647,31 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 
 		// Resolve candidate from search cache or existing track metadata.
 		cand, hasCand := s.getCandidate(rawID)
-		if !hasCand && existingTrack != nil && existingTrack.SourceURL != "" {
-			cand = domain.AudioCandidate{
-				Provider:     existingTrack.SourceType,
-				Title:        existingTrack.Title,
-				Artist:       existingTrack.Artist,
-				Album:        existingTrack.Album,
-				DurationSec:  existingTrack.DurationSec,
-				WebpageURL:   existingTrack.SourceURL,
-				ThumbnailURL: existingTrack.CoverURL,
+		if !hasCand && existingTrack != nil {
+			if existingTrack.SourceURL == "" || strings.HasPrefix(existingTrack.SourceURL, "spotify:") || existingTrack.SourceType == "spotify" {
+				if s.resolver != nil {
+					query := strings.TrimSpace(existingTrack.Artist + " " + existingTrack.Title)
+					if query != "" {
+						if cands, searchErr := s.resolver.Search(dlCtx, query); searchErr == nil {
+							if best, ok := pickBestCandidate(cands, *existingTrack); ok {
+								cand = best
+								hasCand = true
+							}
+						}
+					}
+				}
+			} else {
+				cand = domain.AudioCandidate{
+					Provider:     existingTrack.SourceType,
+					Title:        existingTrack.Title,
+					Artist:       existingTrack.Artist,
+					Album:        existingTrack.Album,
+					DurationSec:  existingTrack.DurationSec,
+					WebpageURL:   existingTrack.SourceURL,
+					ThumbnailURL: existingTrack.CoverURL,
+				}
+				hasCand = true
 			}
-			hasCand = true
 		}
 		if !hasCand || s.resolver == nil {
 			return "", "", fmt.Errorf("track %s is not cached locally and has no resolvable source", rawID)
@@ -701,14 +715,20 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 			IsStarred:     isStarred,
 		}
 		if existingTrack != nil {
-			if track.Title == "" {
+			if existingTrack.Title != "" {
 				track.Title = existingTrack.Title
 			}
-			if track.Artist == "" {
+			if existingTrack.Artist != "" {
 				track.Artist = existingTrack.Artist
 			}
-			if track.Album == "" {
+			if existingTrack.Album != "" {
 				track.Album = existingTrack.Album
+			}
+			if existingTrack.TrackNumber != 0 {
+				track.TrackNumber = existingTrack.TrackNumber
+			}
+			if existingTrack.CoverURL != "" {
+				track.CoverURL = existingTrack.CoverURL
 			}
 			if track.DurationSec == 0 {
 				track.DurationSec = existingTrack.DurationSec
@@ -727,7 +747,7 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 			LocalPath:      destPath,
 			SizeBytes:      info.Size(),
 			LastAccessedAt: time.Now().UTC(),
-			IsPinned:       track.IsStarred || track.SourceType == domain.SourceManual,
+			IsPinned:       track.SourceType == domain.SourceManual,
 		}); err != nil {
 			return "", "", err
 		}
@@ -807,10 +827,12 @@ func (s *Server) handleGetCoverArt(w http.ResponseWriter, r *http.Request) {
 	// 2. Resolve image-only cover URL (strictly CoverURL or ThumbnailURL; never SourceURL/WebpageURL).
 	var coverURL string
 	var gdriveCoverID string
+	var existingTrack *domain.Track
 	if cand, ok := s.getCandidate(id); ok && cand.ThumbnailURL != "" {
 		coverURL = cand.ThumbnailURL
 	}
 	if t, err := s.store.GetTrackByID(s.ctx(r), canonicalID); err == nil && t != nil {
+		existingTrack = t
 		if coverURL == "" {
 			coverURL = t.CoverURL
 		}
@@ -819,25 +841,10 @@ func (s *Server) handleGetCoverArt(w http.ResponseWriter, r *http.Request) {
 
 	// 3. Download from HTTP cover URL.
 	if coverURL != "" {
-		req, err := http.NewRequestWithContext(s.ctx(r), http.MethodGet, coverURL, nil)
-		if err == nil {
-			resp, err := s.httpCli.Do(req)
-			if err != nil {
-				log.Printf("[CoverArt] id=%s url=%s err=%v", id, coverURL, err)
-			} else {
-				ct := strings.ToLower(resp.Header.Get("Content-Type"))
-				imgBytes, readErr := io.ReadAll(io.LimitReader(resp.Body, 10<<20))
-				_ = resp.Body.Close()
-				if resp.StatusCode != http.StatusOK || readErr != nil || !strings.HasPrefix(ct, "image/") || !isValidImageHeader(imgBytes) {
-					log.Printf("[CoverArt] id=%s url=%s err=invalid image response (status=%d ct=%q len=%d)", id, coverURL, resp.StatusCode, ct, len(imgBytes))
-				} else {
-					cachePath := filepath.Join(s.cfg.CoversDir, canonicalID+".img")
-					_ = os.WriteFile(cachePath, imgBytes, 0o644)
-					w.Header().Set("Content-Type", http.DetectContentType(imgBytes))
-					_, _ = w.Write(imgBytes)
-					return
-				}
-			}
+		if imgBytes, ok := s.fetchAndCacheCover(s.ctx(r), id, canonicalID, coverURL); ok {
+			w.Header().Set("Content-Type", http.DetectContentType(imgBytes))
+			_, _ = w.Write(imgBytes)
+			return
 		}
 	}
 
@@ -860,7 +867,8 @@ func (s *Server) handleGetCoverArt(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 5. Fallback: extract embedded cover art from local audio file if present.
-	if audioPath := s.resolveLocalAudioFile(s.ctx(r), canonicalID); audioPath != "" {
+	audioPath := s.resolveLocalAudioFile(s.ctx(r), canonicalID)
+	if audioPath != "" {
 		if tags, tagErr := audiotags.ExtractFile(audioPath); tagErr == nil && len(tags.Picture) > 0 {
 			cachePath := filepath.Join(s.cfg.CoversDir, canonicalID+".img")
 			_ = os.WriteFile(cachePath, tags.Picture, 0o644)
@@ -870,7 +878,85 @@ func (s *Server) handleGetCoverArt(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// 6. Fallback: lazily search cover art for virtual Spotify tracks.
+	if existingTrack != nil && existingTrack.CoverURL == "" && existingTrack.GDriveCoverID == "" && audioPath == "" && existingTrack.SourceType == "spotify" && s.resolver != nil {
+		query := strings.TrimSpace(existingTrack.Artist + " " + existingTrack.Title)
+		if query != "" {
+			if cands, searchErr := s.resolver.Search(s.ctx(r), query); searchErr == nil {
+				for _, cand := range cands {
+					if cand.ThumbnailURL == "" {
+						continue
+					}
+					if imgBytes, ok := s.fetchAndCacheCover(s.ctx(r), id, canonicalID, cand.ThumbnailURL); ok {
+						existingTrack.CoverURL = cand.ThumbnailURL
+						_ = s.store.UpsertTrack(s.ctx(r), *existingTrack)
+						w.Header().Set("Content-Type", http.DetectContentType(imgBytes))
+						_, _ = w.Write(imgBytes)
+						return
+					}
+				}
+			}
+		}
+	}
+
 	http.NotFound(w, r)
+}
+
+func (s *Server) fetchAndCacheCover(ctx context.Context, id, canonicalID, coverURL string) ([]byte, bool) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, coverURL, nil)
+	if err != nil {
+		return nil, false
+	}
+	resp, err := s.httpCli.Do(req)
+	if err != nil {
+		log.Printf("[CoverArt] id=%s url=%s err=%v", id, coverURL, err)
+		return nil, false
+	}
+	ct := strings.ToLower(resp.Header.Get("Content-Type"))
+	imgBytes, readErr := io.ReadAll(io.LimitReader(resp.Body, 10<<20))
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || readErr != nil || !strings.HasPrefix(ct, "image/") || !isValidImageHeader(imgBytes) {
+		log.Printf("[CoverArt] id=%s url=%s err=invalid image response (status=%d ct=%q len=%d)", id, coverURL, resp.StatusCode, ct, len(imgBytes))
+		return nil, false
+	}
+	cachePath := filepath.Join(s.cfg.CoversDir, canonicalID+".img")
+	_ = os.WriteFile(cachePath, imgBytes, 0o644)
+	return imgBytes, true
+}
+
+func pickBestCandidate(cands []domain.AudioCandidate, target domain.Track) (domain.AudioCandidate, bool) {
+	var valid []domain.AudioCandidate
+	for _, c := range cands {
+		if c.WebpageURL != "" || c.DownloadURL != "" {
+			valid = append(valid, c)
+		}
+	}
+	if len(valid) == 0 {
+		return domain.AudioCandidate{}, false
+	}
+	if target.DurationSec <= 0 {
+		return valid[0], true
+	}
+
+	bestIdx := -1
+	bestDiff := 21
+	for i, c := range valid {
+		if c.DurationSec <= 0 {
+			continue
+		}
+		diff := c.DurationSec - target.DurationSec
+		if diff < 0 {
+			diff = -diff
+		}
+		if diff <= 20 && diff < bestDiff {
+			bestDiff = diff
+			bestIdx = i
+		}
+	}
+	if bestIdx >= 0 {
+		return valid[bestIdx], true
+	}
+	return valid[0], true
 }
 
 func (s *Server) resolveLocalAudioFile(ctx context.Context, trackID string) string {

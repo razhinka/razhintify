@@ -392,3 +392,97 @@ func TestPlaylistsCRUDAndScrobble(t *testing.T) {
 		t.Fatalf("expected 0 playlists after delete")
 	}
 }
+
+func TestStream_LazySpotifyTrackResolution(t *testing.T) {
+	var searchCalls atomic.Int32
+	var fetchedURL string
+	audioPayload := []byte("fake-m4a-audio-bytes")
+
+	res := &mockResolver{
+		searchFn: func(ctx context.Context, query string) ([]domain.AudioCandidate, error) {
+			searchCalls.Add(1)
+			if !strings.Contains(query, "Spotify Artist") || !strings.Contains(query, "Spotify Song") {
+				t.Fatalf("unexpected search query: %q", query)
+			}
+			return []domain.AudioCandidate{
+				{
+					Provider:    domain.SourceYouTube,
+					Title:       "Wrong Duration Video",
+					Artist:      "Someone Else",
+					DurationSec: 320,
+					WebpageURL:  "https://youtube.com/watch?v=wrong",
+				},
+				{
+					Provider:    domain.SourceYouTube,
+					Title:       "Spotify Song (Official Audio)",
+					Artist:      "Spotify Artist",
+					DurationSec: 203,
+					WebpageURL:  "https://youtube.com/watch?v=best",
+				},
+			}, nil
+		},
+		fetchFn: func(ctx context.Context, cand domain.AudioCandidate, destDir string) (string, domain.FileExt, error) {
+			fetchedURL = cand.WebpageURL
+			if err := os.MkdirAll(destDir, 0o755); err != nil {
+				return "", "", err
+			}
+			p := filepath.Join(destDir, "downloaded.m4a")
+			if err := os.WriteFile(p, audioPayload, 0o644); err != nil {
+				return "", "", err
+			}
+			return p, domain.ExtM4A, nil
+		},
+	}
+
+	srv, repo := newTestEnv(t, res)
+	tid := domain.GenerateTrackID("Spotify Artist", "Spotify Song")
+	if err := repo.UpsertTrack(context.Background(), domain.Track{
+		ID:          tid,
+		Title:       "Spotify Song",
+		Artist:      "Spotify Artist",
+		Album:       "Spotify Album",
+		TrackNumber: 7,
+		DurationSec: 200,
+		SourceType:  domain.SourceType("spotify"),
+		SourceURL:   "spotify:track:123",
+		IsStarred:   false,
+	}); err != nil {
+		t.Fatalf("UpsertTrack: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/rest/stream.view?id="+tid, nil)
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("stream status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	if rec.Body.String() != string(audioPayload) {
+		t.Fatalf("stream body = %q, want %q", rec.Body.String(), string(audioPayload))
+	}
+	if searchCalls.Load() != 1 {
+		t.Fatalf("expected 1 Search call, got %d", searchCalls.Load())
+	}
+	if fetchedURL != "https://youtube.com/watch?v=best" {
+		t.Fatalf("fetchedURL = %q, want best duration match", fetchedURL)
+	}
+
+	updated, err := repo.GetTrackByID(context.Background(), tid)
+	if err != nil {
+		t.Fatalf("GetTrackByID: %v", err)
+	}
+	if updated.FileExt != domain.ExtM4A || updated.FileSizeBytes != int64(len(audioPayload)) {
+		t.Fatalf("unexpected persisted file metadata: %+v", updated)
+	}
+	if updated.IsStarred || updated.Title != "Spotify Song" || updated.Artist != "Spotify Artist" || updated.Album != "Spotify Album" || updated.TrackNumber != 7 {
+		t.Fatalf("expected Spotify metadata preserved, got %+v", updated)
+	}
+
+	cacheEntry, err := repo.GetLocalCache(context.Background(), tid)
+	if err != nil || cacheEntry == nil {
+		t.Fatalf("GetLocalCache: %+v err=%v", cacheEntry, err)
+	}
+	if cacheEntry.IsPinned {
+		t.Fatalf("expected IsPinned=false for non-manual track")
+	}
+}
