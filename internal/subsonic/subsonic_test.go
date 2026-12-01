@@ -1,0 +1,394 @@
+package subsonic
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"razhintify/internal/domain"
+	"razhintify/internal/store"
+)
+
+type mockResolver struct {
+	searchFn func(ctx context.Context, query string) ([]domain.AudioCandidate, error)
+	fetchFn  func(ctx context.Context, cand domain.AudioCandidate, destDir string) (string, domain.FileExt, error)
+}
+
+func (m *mockResolver) Search(ctx context.Context, query string) ([]domain.AudioCandidate, error) {
+	if m.searchFn != nil {
+		return m.searchFn(ctx, query)
+	}
+	return nil, nil
+}
+
+func (m *mockResolver) FetchOriginal(ctx context.Context, cand domain.AudioCandidate, destDir string) (string, domain.FileExt, error) {
+	if m.fetchFn != nil {
+		return m.fetchFn(ctx, cand, destDir)
+	}
+	return "", "", nil
+}
+
+func newTestEnv(t *testing.T, res domain.MediaResolver) (*Server, *store.SQLiteRepository) {
+	t.Helper()
+	repo, err := store.New(":memory:")
+	if err != nil {
+		t.Fatalf("store.New: %v", err)
+	}
+	t.Cleanup(func() { _ = repo.DB().Close() })
+
+	tmp := t.TempDir()
+	srv, err := NewServer(Config{
+		AudioDir:        filepath.Join(tmp, "audio"),
+		CoversDir:       filepath.Join(tmp, "covers"),
+		TempDir:         filepath.Join(tmp, "tmp"),
+		DownloadTimeout: 10 * time.Second,
+	}, repo, res, nil)
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	return srv, repo
+}
+
+func doSubsonicJSON(t *testing.T, srv *Server, path string) ResponseEnvelope {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodGet, path, nil)
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET %s: status %d body=%s", path, rec.Code, rec.Body.String())
+	}
+	var env ResponseEnvelope
+	if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
+		t.Fatalf("unmarshal %s: %v (body=%s)", path, err, rec.Body.String())
+	}
+	return env
+}
+
+func TestPingAndLicenseAndUser_JSONAndXML(t *testing.T) {
+	srv, _ := newTestEnv(t, nil)
+
+	env := doSubsonicJSON(t, srv, "/rest/ping.view?f=json")
+	if env.SubsonicResponse.Status != "ok" {
+		t.Fatalf("ping status = %q", env.SubsonicResponse.Status)
+	}
+
+	lic := doSubsonicJSON(t, srv, "/rest/getLicense.view?f=json")
+	if lic.SubsonicResponse.License == nil || !lic.SubsonicResponse.License.Valid {
+		t.Fatalf("expected valid license")
+	}
+
+	usr := doSubsonicJSON(t, srv, "/rest/getUser.view?f=json&u=tester")
+	if usr.SubsonicResponse.User == nil || usr.SubsonicResponse.User.Username != "tester" {
+		t.Fatalf("unexpected user: %+v", usr.SubsonicResponse.User)
+	}
+
+	// Default format is XML.
+	req := httptest.NewRequest(http.MethodGet, "/rest/ping.view", nil)
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if !strings.Contains(rec.Header().Get("Content-Type"), "application/xml") {
+		t.Fatalf("expected XML content-type, got %q", rec.Header().Get("Content-Type"))
+	}
+	if !strings.Contains(rec.Body.String(), `<subsonic-response`) || !strings.Contains(rec.Body.String(), `status="ok"`) {
+		t.Fatalf("unexpected XML body: %s", rec.Body.String())
+	}
+}
+
+func TestSearch3_DoesNotPolluteTracksOrAlbums(t *testing.T) {
+	res := &mockResolver{
+		searchFn: func(ctx context.Context, query string) ([]domain.AudioCandidate, error) {
+			return []domain.AudioCandidate{
+				{
+					Provider:     domain.SourceYouTube,
+					Title:        "Doomsday",
+					Artist:       "MF DOOM",
+					Album:        "Operation: Doomsday",
+					DurationSec:  298,
+					WebpageURL:   "https://youtube.com/watch?v=123",
+					ThumbnailURL: "https://img.example/doomsday.jpg",
+				},
+			}, nil
+		},
+	}
+	srv, repo := newTestEnv(t, res)
+
+	env := doSubsonicJSON(t, srv, "/rest/search3.view?f=json&query=doomsday")
+	sr := env.SubsonicResponse.SearchResult3
+	if sr == nil || len(sr.Song) != 1 {
+		t.Fatalf("expected 1 search song, got %+v", sr)
+	}
+	if !strings.HasPrefix(sr.Song[0].ID, "src_") {
+		t.Fatalf("expected src_ candidate ID, got %q", sr.Song[0].ID)
+	}
+	if len(sr.Album) != 0 || len(sr.Artist) != 0 {
+		t.Fatalf("external candidates must not create fake albums/artists, got albums=%d artists=%d", len(sr.Album), len(sr.Artist))
+	}
+
+	tracks, err := repo.ListAllTracks(context.Background())
+	if err != nil {
+		t.Fatalf("ListAllTracks: %v", err)
+	}
+	if len(tracks) != 0 {
+		t.Fatalf("search3 must not write src_ candidates to tracks table, got %d", len(tracks))
+	}
+}
+
+func TestStream_SingleFlightAndOriginalFormat(t *testing.T) {
+	var fetchCalls atomic.Int32
+	res := &mockResolver{
+		searchFn: func(ctx context.Context, query string) ([]domain.AudioCandidate, error) {
+			return []domain.AudioCandidate{
+				{
+					Provider:     domain.SourceDeezer,
+					Title:        "Lossless Track",
+					Artist:       "Test Artist",
+					Album:        "Test Album",
+					DurationSec:  180,
+					WebpageURL:   "https://deezer.example/track/1",
+					ThumbnailURL: "https://img.example/cover.jpg",
+				},
+			}, nil
+		},
+		fetchFn: func(ctx context.Context, cand domain.AudioCandidate, destDir string) (string, domain.FileExt, error) {
+			fetchCalls.Add(1)
+			time.Sleep(60 * time.Millisecond)
+			p := filepath.Join(destDir, "downloaded.flac")
+			if err := os.WriteFile(p, []byte("fLaC-mock-audio-data"), 0o644); err != nil {
+				return "", "", err
+			}
+			return p, domain.ExtFLAC, nil
+		},
+	}
+
+	srv, repo := newTestEnv(t, res)
+	env := doSubsonicJSON(t, srv, "/rest/search3.view?f=json&query=lossless")
+	srcID := env.SubsonicResponse.SearchResult3.Song[0].ID
+
+	const workers = 5
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			req := httptest.NewRequest(http.MethodGet, "/rest/stream.view?id="+srcID, nil)
+			rec := httptest.NewRecorder()
+			srv.ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Errorf("stream status = %d body=%s", rec.Code, rec.Body.String())
+				return
+			}
+			if ct := rec.Header().Get("Content-Type"); ct != "audio/flac" {
+				t.Errorf("Content-Type = %q, want audio/flac", ct)
+			}
+			if rec.Body.String() != "fLaC-mock-audio-data" {
+				t.Errorf("unexpected body: %q", rec.Body.String())
+			}
+		}()
+	}
+	wg.Wait()
+
+	if got := fetchCalls.Load(); got != 1 {
+		t.Fatalf("FetchOriginal called %d times, want 1 (singleflight)", got)
+	}
+
+	canonicalID := domain.GenerateTrackID("Test Artist", "Lossless Track")
+	tr, err := repo.GetTrackByID(context.Background(), canonicalID)
+	if err != nil {
+		t.Fatalf("GetTrackByID: %v", err)
+	}
+	if tr.FileExt != domain.ExtFLAC || tr.MimeType != "audio/flac" {
+		t.Fatalf("unexpected track format: ext=%q mime=%q", tr.FileExt, tr.MimeType)
+	}
+	cached, err := repo.GetLocalCache(context.Background(), canonicalID)
+	if err != nil || cached == nil {
+		t.Fatalf("expected local_cache entry, err=%v", err)
+	}
+}
+
+func TestGetCoverArt_ValidatesAndPurgesCorruptedCache(t *testing.T) {
+	pngBytes := []byte{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D}
+	imgSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/valid.png":
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write(pngBytes)
+		case "/page.html":
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = w.Write([]byte("<html>not an image</html>"))
+		}
+	}))
+	defer imgSrv.Close()
+
+	srv, repo := newTestEnv(t, nil)
+
+	trackID := domain.GenerateTrackID("Artist", "Song")
+	err := repo.UpsertTrack(context.Background(), domain.Track{
+		ID:         trackID,
+		Title:      "Song",
+		Artist:     "Artist",
+		FileExt:    domain.ExtMP3,
+		MimeType:   "audio/mpeg",
+		SourceType: domain.SourceYouTube,
+		SourceURL:  imgSrv.URL + "/page.html",
+		CoverURL:   imgSrv.URL + "/valid.png",
+	})
+	if err != nil {
+		t.Fatalf("UpsertTrack: %v", err)
+	}
+
+	// Seed a corrupted HTML file into covers cache.
+	corruptPath := filepath.Join(srv.cfg.CoversDir, trackID+".jpg")
+	if err := os.WriteFile(corruptPath, []byte("<html>corrupt</html>"), 0o644); err != nil {
+		t.Fatalf("write corrupt file: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/rest/getCoverArt.view?id="+trackID, nil)
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("getCoverArt status = %d", rec.Code)
+	}
+	if ct := rec.Header().Get("Content-Type"); ct != "image/png" {
+		t.Fatalf("Content-Type = %q, want image/png", ct)
+	}
+	if _, statErr := os.Stat(corruptPath); !os.IsNotExist(statErr) {
+		t.Fatalf("expected corrupted file %s to be deleted", corruptPath)
+	}
+
+	// Track with empty CoverURL and HTML SourceURL must NOT fall back to SourceURL.
+	noCoverID := domain.GenerateTrackID("Artist", "NoCover")
+	_ = repo.UpsertTrack(context.Background(), domain.Track{
+		ID:         noCoverID,
+		Title:      "NoCover",
+		Artist:     "Artist",
+		FileExt:    domain.ExtMP3,
+		MimeType:   "audio/mpeg",
+		SourceType: domain.SourceYouTube,
+		SourceURL:  imgSrv.URL + "/page.html",
+		CoverURL:   "",
+	})
+	req2 := httptest.NewRequest(http.MethodGet, "/rest/getCoverArt.view?id="+noCoverID, nil)
+	rec2 := httptest.NewRecorder()
+	srv.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 when CoverURL is empty, got %d", rec2.Code)
+	}
+}
+
+func TestStarUnstarAndGetStarred2_FromSearchCandidate(t *testing.T) {
+	res := &mockResolver{
+		searchFn: func(ctx context.Context, query string) ([]domain.AudioCandidate, error) {
+			return []domain.AudioCandidate{
+				{
+					Provider:     domain.SourceSoundCloud,
+					Title:        "Starred Track",
+					Artist:       "Cool Artist",
+					DurationSec:  210,
+					WebpageURL:   "https://soundcloud.com/cool/starred",
+					ThumbnailURL: "https://img.example/star.jpg",
+				},
+			}, nil
+		},
+	}
+	srv, repo := newTestEnv(t, res)
+
+	searchEnv := doSubsonicJSON(t, srv, "/rest/search3.view?f=json&query=starred")
+	srcID := searchEnv.SubsonicResponse.SearchResult3.Song[0].ID
+
+	doSubsonicJSON(t, srv, "/rest/star.view?f=json&id="+srcID)
+
+	starredEnv := doSubsonicJSON(t, srv, "/rest/getStarred2.view?f=json")
+	if starredEnv.SubsonicResponse.Starred2 == nil || len(starredEnv.SubsonicResponse.Starred2.Song) != 1 {
+		t.Fatalf("expected 1 starred song, got %+v", starredEnv.SubsonicResponse.Starred2)
+	}
+	canonicalID := domain.GenerateTrackID("Cool Artist", "Starred Track")
+	if starredEnv.SubsonicResponse.Starred2.Song[0].ID != canonicalID {
+		t.Fatalf("starred ID = %q, want %q", starredEnv.SubsonicResponse.Starred2.Song[0].ID, canonicalID)
+	}
+
+	unsynced, err := repo.ListUnsyncedStarredTracks(context.Background())
+	if err != nil || len(unsynced) != 1 {
+		t.Fatalf("expected 1 unsynced starred track, got %d err=%v", len(unsynced), err)
+	}
+
+	doSubsonicJSON(t, srv, "/rest/unstar.view?f=json&id="+srcID)
+	starredAfter := doSubsonicJSON(t, srv, "/rest/getStarred2.view?f=json")
+	if len(starredAfter.SubsonicResponse.Starred2.Song) != 0 {
+		t.Fatalf("expected 0 starred songs after unstar, got %d", len(starredAfter.SubsonicResponse.Starred2.Song))
+	}
+}
+
+func TestGetAlbumAndGetArtist_CreatedNonEmptyAndNoNullSlices(t *testing.T) {
+	srv, repo := newTestEnv(t, nil)
+	_ = repo.UpsertTrack(context.Background(), domain.Track{
+		ID:          domain.GenerateTrackID("Queen", "Don't Stop Me Now"),
+		Title:       "Don't Stop Me Now",
+		Artist:      "Queen",
+		Album:       "Jazz",
+		TrackNumber: 12,
+		DurationSec: 209,
+		FileExt:     domain.ExtFLAC,
+		MimeType:    "audio/flac",
+		SourceType:  domain.SourceManual,
+	})
+
+	artistsEnv := doSubsonicJSON(t, srv, "/rest/getArtists.view?f=json")
+	artID := artistsEnv.SubsonicResponse.Artists.Index[0].Artist[0].ID
+
+	artEnv := doSubsonicJSON(t, srv, "/rest/getArtist.view?f=json&id="+artID)
+	if len(artEnv.SubsonicResponse.Artist.Album) != 1 {
+		t.Fatalf("expected 1 album for Queen, got %d", len(artEnv.SubsonicResponse.Artist.Album))
+	}
+	albID := artEnv.SubsonicResponse.Artist.Album[0].ID
+
+	albEnv := doSubsonicJSON(t, srv, "/rest/getAlbum.view?f=json&id="+albID)
+	alb := albEnv.SubsonicResponse.Album
+	if alb == nil || alb.Created == "" || len(alb.Song) != 1 || alb.Song[0].Created == "" {
+		t.Fatalf("invalid getAlbum response: %+v", alb)
+	}
+}
+
+func TestPlaylistsCRUDAndScrobble(t *testing.T) {
+	srv, repo := newTestEnv(t, nil)
+	tid := domain.GenerateTrackID("Artist", "Track1")
+	_ = repo.UpsertTrack(context.Background(), domain.Track{
+		ID:         tid,
+		Title:      "Track1",
+		Artist:     "Artist",
+		FileExt:    domain.ExtMP3,
+		MimeType:   "audio/mpeg",
+		SourceType: domain.SourceManual,
+	})
+
+	created := doSubsonicJSON(t, srv, "/rest/createPlaylist.view?f=json&name=Favorites&songId="+tid)
+	plID := created.SubsonicResponse.Playlist.ID
+	if created.SubsonicResponse.Playlist.SongCount != 1 {
+		t.Fatalf("expected 1 song in playlist, got %d", created.SubsonicResponse.Playlist.SongCount)
+	}
+
+	list := doSubsonicJSON(t, srv, "/rest/getPlaylists.view?f=json")
+	if len(list.SubsonicResponse.Playlists.Playlist) != 1 {
+		t.Fatalf("expected 1 playlist, got %d", len(list.SubsonicResponse.Playlists.Playlist))
+	}
+
+	doSubsonicJSON(t, srv, "/rest/scrobble.view?f=json&c=feishin&submission=true&id="+tid)
+	events, err := repo.ListPlayEventsSince(context.Background(), 0)
+	if err != nil || len(events) != 1 || events[0].EventType != domain.EventFullListen {
+		t.Fatalf("expected 1 full_listen event, got %+v err=%v", events, err)
+	}
+
+	doSubsonicJSON(t, srv, "/rest/deletePlaylist.view?f=json&id="+plID)
+	listAfter := doSubsonicJSON(t, srv, "/rest/getPlaylists.view?f=json")
+	if len(listAfter.SubsonicResponse.Playlists.Playlist) != 0 {
+		t.Fatalf("expected 0 playlists after delete")
+	}
+}
