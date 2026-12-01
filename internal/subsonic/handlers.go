@@ -676,23 +676,22 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
-		// Resolve candidate from search cache or existing track metadata.
-		cand, hasCand := s.getCandidate(rawID)
-		if !hasCand && existingTrack != nil {
+		// Resolve candidate(s) from search cache or existing track metadata.
+		var candidates []domain.AudioCandidate
+		if c, ok := s.getCandidate(rawID); ok {
+			candidates = append(candidates, c)
+		} else if existingTrack != nil {
 			if existingTrack.SourceURL == "" || strings.HasPrefix(existingTrack.SourceURL, "spotify:") || existingTrack.SourceType == "spotify" {
 				if s.resolver != nil {
 					query := strings.TrimSpace(existingTrack.Artist + " " + existingTrack.Title)
 					if query != "" {
 						if cands, searchErr := s.resolver.Search(dlCtx, query); searchErr == nil {
-							if best, ok := pickBestCandidate(cands, *existingTrack); ok {
-								cand = best
-								hasCand = true
-							}
+							candidates = RankCandidates(cands, *existingTrack)
 						}
 					}
 				}
 			} else {
-				cand = domain.AudioCandidate{
+				candidates = append(candidates, domain.AudioCandidate{
 					Provider:     existingTrack.SourceType,
 					Title:        existingTrack.Title,
 					Artist:       existingTrack.Artist,
@@ -700,15 +699,34 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 					DurationSec:  existingTrack.DurationSec,
 					WebpageURL:   existingTrack.SourceURL,
 					ThumbnailURL: existingTrack.CoverURL,
-				}
-				hasCand = true
+				})
 			}
 		}
-		if !hasCand || s.resolver == nil {
+		if len(candidates) == 0 || s.resolver == nil {
 			return "", "", fmt.Errorf("track %s is not cached locally and has no resolvable source", rawID)
 		}
 
-		fetchedPath, fetchedExt, fetchErr := s.resolver.FetchOriginal(dlCtx, cand, s.cfg.TempDir)
+		var (
+			cand        domain.AudioCandidate
+			fetchedPath string
+			fetchedExt  domain.FileExt
+			fetchErr    error
+		)
+		for i, c := range candidates {
+			if i >= 3 {
+				break
+			}
+			p, ext, err := s.resolver.FetchOriginal(dlCtx, c, s.cfg.TempDir)
+			if err == nil {
+				cand = c
+				fetchedPath = p
+				fetchedExt = ext
+				fetchErr = nil
+				break
+			}
+			log.Printf("[Stream] candidate %d (%s: %s) failed for %s: %v", i+1, c.Provider, c.WebpageURL, rawID, err)
+			fetchErr = err
+		}
 		if fetchErr != nil {
 			return "", "", fetchErr
 		}

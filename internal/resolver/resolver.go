@@ -139,6 +139,10 @@ func (a *Aggregator) downloadDirect(ctx context.Context, rawURL, destDir string)
 		return "", "", err
 	}
 	req.Header.Set("User-Agent", defaultUserAgent)
+	req.Header.Set("Accept", "*/*")
+	if strings.Contains(strings.ToLower(rawURL), "hitmo") {
+		req.Header.Set("Referer", "https://rus.hitmotop.com/")
+	}
 
 	resp, err := client.Do(req)
 	if err != nil {
