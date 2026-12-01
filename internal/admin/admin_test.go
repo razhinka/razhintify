@@ -1236,3 +1236,222 @@ func TestImportFile_PopulatesDuration(t *testing.T) {
 		t.Fatalf("wav DurationSec=%d, want 5", wavTrack.DurationSec)
 	}
 }
+
+func TestImportSpotifyCSVAndZipFilter(t *testing.T) {
+	ctx := context.Background()
+	csvThink := "Track URI,Track Name,Artist Name(s),Album Name,Duration (ms)\n" +
+		"spotify:track:111,Think Track 1,Artist A,Album A,180000\n" +
+		"spotify:track:222,Think Track 2,Artist B,Album B,210000\n"
+	csvOther := "Track URI,Track Name,Artist Name(s),Album Name,Duration (ms)\n" +
+		"spotify:track:333,Other Track,Artist C,Album C,150000\n"
+
+	// 1. Direct Exportify CSV import with playlist_filter: "думайте".
+	srv1, repo1 := newTestServer(t, nil)
+	csvReq := newMultipartRequest(t, http.MethodPost, "/api/import/spotify", "file", "думайте.csv", []byte(csvThink), map[string]string{
+		"playlist_filter": "думайте",
+	})
+	csvRec := httptest.NewRecorder()
+	srv1.ServeHTTP(csvRec, csvReq)
+	if csvRec.Code != http.StatusCreated {
+		t.Fatalf("POST /api/import/spotify (csv): status=%d body=%s", csvRec.Code, csvRec.Body.String())
+	}
+
+	var csvResp struct {
+		TracksImported    int               `json:"tracks_imported"`
+		PlaylistsImported int               `json:"playlists_imported"`
+		Playlists         []domain.Playlist `json:"playlists"`
+	}
+	if err := json.Unmarshal(csvRec.Body.Bytes(), &csvResp); err != nil {
+		t.Fatalf("unmarshal csv response: %v", err)
+	}
+	if csvResp.TracksImported != 2 || csvResp.PlaylistsImported != 1 {
+		t.Fatalf("unexpected csv counts: %+v", csvResp)
+	}
+
+	tracks1, err := repo1.ListAllTracks(ctx)
+	if err != nil || len(tracks1) != 2 {
+		t.Fatalf("ListAllTracks(csv): len=%d err=%v", len(tracks1), err)
+	}
+	for _, tr := range tracks1 {
+		if tr.FileSizeBytes != 0 || tr.FileExt != "" {
+			t.Fatalf("expected virtual track with 0 bytes, got %+v", tr)
+		}
+		if lc, err := repo1.GetLocalCache(ctx, tr.ID); err != nil || lc != nil {
+			t.Fatalf("expected nil local_cache for %s, got lc=%+v err=%v", tr.ID, lc, err)
+		}
+	}
+	pls1, err := repo1.ListPlaylists(ctx)
+	if err != nil || len(pls1) != 1 || pls1[0].Name != "думайте" {
+		t.Fatalf("ListPlaylists(csv): %+v err=%v", pls1, err)
+	}
+
+	// 2. Zip import with playlist_filter: "думайте" (excludes other.csv).
+	var zipBuf bytes.Buffer
+	zw := zip.NewWriter(&zipBuf)
+	for name, content := range map[string]string{
+		"думайте.csv": csvThink,
+		"other.csv":   csvOther,
+	} {
+		fw, err := zw.Create(name)
+		if err != nil {
+			t.Fatalf("zip create %s: %v", name, err)
+		}
+		if _, err := fw.Write([]byte(content)); err != nil {
+			t.Fatalf("zip write %s: %v", name, err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatalf("zip close: %v", err)
+	}
+
+	srv2, repo2 := newTestServer(t, nil)
+	zipReq := newMultipartRequest(t, http.MethodPost, "/api/import/spotify", "file", "export.zip", zipBuf.Bytes(), map[string]string{
+		"playlist_filter": "думайте",
+	})
+	zipRec := httptest.NewRecorder()
+	srv2.ServeHTTP(zipRec, zipReq)
+	if zipRec.Code != http.StatusCreated {
+		t.Fatalf("POST /api/import/spotify (zip): status=%d body=%s", zipRec.Code, zipRec.Body.String())
+	}
+
+	var zipResp struct {
+		TracksImported    int               `json:"tracks_imported"`
+		PlaylistsImported int               `json:"playlists_imported"`
+		Playlists         []domain.Playlist `json:"playlists"`
+	}
+	if err := json.Unmarshal(zipRec.Body.Bytes(), &zipResp); err != nil {
+		t.Fatalf("unmarshal zip response: %v", err)
+	}
+	if zipResp.TracksImported != 2 || zipResp.PlaylistsImported != 1 {
+		t.Fatalf("unexpected zip counts: %+v", zipResp)
+	}
+
+	tracks2, err := repo2.ListAllTracks(ctx)
+	if err != nil || len(tracks2) != 2 {
+		t.Fatalf("ListAllTracks(zip): len=%d err=%v", len(tracks2), err)
+	}
+	for _, tr := range tracks2 {
+		if lc, err := repo2.GetLocalCache(ctx, tr.ID); err != nil || lc != nil {
+			t.Fatalf("expected 0 entries in local_cache for %s, got lc=%+v err=%v", tr.ID, lc, err)
+		}
+	}
+	pls2, err := repo2.ListPlaylists(ctx)
+	if err != nil || len(pls2) != 1 || pls2[0].Name != "думайте" {
+		t.Fatalf("ListPlaylists(zip): %+v err=%v", pls2, err)
+	}
+}
+
+func TestSearchAndAddVirtual(t *testing.T) {
+	ctx := context.Background()
+	res := &mockResolver{
+		searchFn: func(_ context.Context, query string) ([]domain.AudioCandidate, error) {
+			return []domain.AudioCandidate{
+				{
+					Provider:    domain.SourceYouTube,
+					Title:       "External Hit (" + query + ")",
+					Artist:      "Ext Artist",
+					Album:       "Ext Album",
+					DurationSec: 195,
+					WebpageURL:  "https://youtube.com/watch?v=abc123",
+				},
+			}, nil
+		},
+		fetchFn: func(_ context.Context, cand domain.AudioCandidate, destDir string) (string, domain.FileExt, error) {
+			p := filepath.Join(destDir, "fetched.mp3")
+			if err := os.WriteFile(p, []byte("ID3-mock-audio-data"), 0o644); err != nil {
+				return "", "", err
+			}
+			return p, domain.ExtMP3, nil
+		},
+	}
+
+	srv, repo := newTestServer(t, res)
+	localID := domain.GenerateTrackID("Local Artist", "Local Resonance")
+	if err := repo.UpsertTrack(ctx, domain.Track{
+		ID:         localID,
+		Title:      "Local Resonance",
+		Artist:     "Local Artist",
+		SourceType: domain.SourceManual,
+		AddedAt:    time.Now().UTC(),
+		UpdatedAt:  time.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("UpsertTrack: %v", err)
+	}
+
+	// 1. GET /api/search?q=Resonance
+	searchReq := httptest.NewRequest(http.MethodGet, "/api/search?q=Resonance", nil)
+	searchRec := httptest.NewRecorder()
+	srv.ServeHTTP(searchRec, searchReq)
+	if searchRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/search: status=%d body=%s", searchRec.Code, searchRec.Body.String())
+	}
+
+	var searchResp struct {
+		Local    []domain.Track          `json:"local"`
+		External []domain.AudioCandidate `json:"external"`
+	}
+	if err := json.Unmarshal(searchRec.Body.Bytes(), &searchResp); err != nil {
+		t.Fatalf("unmarshal search response: %v", err)
+	}
+	if len(searchResp.Local) != 1 || searchResp.Local[0].ID != localID {
+		t.Fatalf("unexpected local search results: %+v", searchResp.Local)
+	}
+	if len(searchResp.External) != 1 || searchResp.External[0].Provider != domain.SourceYouTube {
+		t.Fatalf("unexpected external search results: %+v", searchResp.External)
+	}
+
+	// 2. POST /api/library/add-virtual with download=false -> 0 MB, no local_cache.
+	virtBody, _ := json.Marshal(map[string]any{
+		"candidate": searchResp.External[0],
+		"download":  false,
+		"star":      true,
+	})
+	virtReq := httptest.NewRequest(http.MethodPost, "/api/library/add-virtual", bytes.NewReader(virtBody))
+	virtReq.Header.Set("Content-Type", "application/json")
+	virtRec := httptest.NewRecorder()
+	srv.ServeHTTP(virtRec, virtReq)
+	if virtRec.Code != http.StatusCreated {
+		t.Fatalf("POST /api/library/add-virtual (virtual): status=%d body=%s", virtRec.Code, virtRec.Body.String())
+	}
+
+	var virtTrack domain.Track
+	if err := json.Unmarshal(virtRec.Body.Bytes(), &virtTrack); err != nil {
+		t.Fatalf("unmarshal virtual track: %v", err)
+	}
+	if virtTrack.FileSizeBytes != 0 || virtTrack.FileExt != "" || !virtTrack.IsStarred {
+		t.Fatalf("expected virtual starred 0-byte track, got %+v", virtTrack)
+	}
+	if lc, err := repo.GetLocalCache(ctx, virtTrack.ID); err != nil || lc != nil {
+		t.Fatalf("expected GetLocalCache == nil, got lc=%+v err=%v", lc, err)
+	}
+
+	// 3. POST /api/library/add-virtual with download=true -> cached with IsPinned=false.
+	dlBody, _ := json.Marshal(map[string]any{
+		"candidate": domain.AudioCandidate{
+			Provider:    domain.SourceYouTube,
+			Title:       "Downloaded Track",
+			Artist:      "DL Artist",
+			DurationSec: 120,
+			WebpageURL:  "https://youtube.com/watch?v=dl123",
+		},
+		"download": true,
+		"star":     false,
+	})
+	dlReq := httptest.NewRequest(http.MethodPost, "/api/library/add-virtual", bytes.NewReader(dlBody))
+	dlReq.Header.Set("Content-Type", "application/json")
+	dlRec := httptest.NewRecorder()
+	srv.ServeHTTP(dlRec, dlReq)
+	if dlRec.Code != http.StatusCreated {
+		t.Fatalf("POST /api/library/add-virtual (download): status=%d body=%s", dlRec.Code, dlRec.Body.String())
+	}
+	var dlTrack domain.Track
+	if err := json.Unmarshal(dlRec.Body.Bytes(), &dlTrack); err != nil {
+		t.Fatalf("unmarshal downloaded track: %v", err)
+	}
+	if dlTrack.FileSizeBytes == 0 || dlTrack.FileExt != domain.ExtMP3 {
+		t.Fatalf("expected downloaded mp3 track, got %+v", dlTrack)
+	}
+	if lc, err := repo.GetLocalCache(ctx, dlTrack.ID); err != nil || lc == nil || lc.IsPinned {
+		t.Fatalf("expected unpinned local_cache entry, got lc=%+v err=%v", lc, err)
+	}
+}

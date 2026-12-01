@@ -2,6 +2,7 @@ package admin
 
 import (
 	"archive/zip"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -23,6 +24,7 @@ import (
 
 	"razhintify/internal/audiotags"
 	"razhintify/internal/domain"
+	"razhintify/internal/spotify"
 )
 
 const (
@@ -1471,6 +1473,303 @@ func (s *Server) handleDeletePlaylist(w http.ResponseWriter, r *http.Request) {
 		"status": "deleted",
 		"id":     id,
 	})
+}
+
+// ── Unified Search, Virtual Tracks & Spotify Lazy Import ───────────────────
+
+const maxSpotifyImportBytes = 64 << 20 // 64 MiB
+
+func (s *Server) handleImportSpotify(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxSpotifyImportBytes+1024*1024)
+	if err := r.ParseMultipartForm(maxSpotifyImportBytes); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "failed to parse multipart form: "+err.Error())
+		return
+	}
+
+	file, header, err := r.FormFile("file")
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, "file is required: "+err.Error())
+		return
+	}
+	defer file.Close()
+
+	data, err := io.ReadAll(io.LimitReader(file, maxSpotifyImportBytes+1))
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, "failed to read uploaded file: "+err.Error())
+		return
+	}
+	if int64(len(data)) > maxSpotifyImportBytes {
+		writeJSONError(w, http.StatusRequestEntityTooLarge, "uploaded file exceeds 64 MiB limit")
+		return
+	}
+
+	playlistFilter := strings.TrimSpace(r.FormValue("playlist_filter"))
+	starAllRaw := strings.ToLower(strings.TrimSpace(r.FormValue("star_all")))
+	starAll := starAllRaw == "true" || starAllRaw == "1" || starAllRaw == "on"
+
+	var tracks []domain.Track
+	var playlists []domain.Playlist
+
+	ext := strings.ToLower(filepath.Ext(header.Filename))
+	switch ext {
+	case ".csv":
+		playlistName := strings.TrimSpace(strings.TrimSuffix(filepath.Base(header.Filename), filepath.Ext(header.Filename)))
+		if playlistFilter != "" && !strings.EqualFold(playlistName, playlistFilter) {
+			writeJSON(w, http.StatusCreated, map[string]any{
+				"tracks_imported":    0,
+				"playlists_imported": 0,
+				"playlists":          []domain.Playlist{},
+			})
+			return
+		}
+		normName := strings.ToLower(strings.ReplaceAll(playlistName, "_", " "))
+		isLikedSongs := normName == "liked songs"
+		var pl *domain.Playlist
+		tracks, pl, err = spotify.ParseExportifyCSV(bytes.NewReader(data), playlistName, starAll || isLikedSongs)
+		if err == nil && pl != nil {
+			playlists = append(playlists, *pl)
+		}
+
+	case ".json":
+		var probe map[string]json.RawMessage
+		if jsonErr := json.Unmarshal(data, &probe); jsonErr != nil {
+			writeJSONError(w, http.StatusBadRequest, "invalid JSON file: "+jsonErr.Error())
+			return
+		}
+		if _, ok := probe["tracks"]; ok {
+			tracks, err = spotify.ParseSpotifyLibraryJSON(bytes.NewReader(data))
+		} else if _, ok := probe["playlists"]; ok {
+			tracks, playlists, err = spotify.ParseSpotifyPlaylistsJSON(bytes.NewReader(data), playlistFilter)
+			if err == nil && starAll {
+				for i := range tracks {
+					tracks[i].IsStarred = true
+				}
+			}
+		} else {
+			writeJSONError(w, http.StatusBadRequest, "unrecognized Spotify JSON format (expected 'tracks' or 'playlists' key)")
+			return
+		}
+
+	case ".zip":
+		tracks, playlists, err = spotify.ParseSpotifyZip(bytes.NewReader(data), int64(len(data)), playlistFilter, starAll)
+
+	default:
+		writeJSONError(w, http.StatusBadRequest, "unsupported file extension; expected .csv, .json, or .zip")
+		return
+	}
+
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, "failed to parse spotify export: "+err.Error())
+		return
+	}
+
+	ctx := r.Context()
+	for _, t := range tracks {
+		if err := s.store.UpsertTrack(ctx, t); err != nil {
+			writeJSONError(w, http.StatusInternalServerError, "failed to save track: "+err.Error())
+			return
+		}
+	}
+	for _, pl := range playlists {
+		if err := s.store.UpsertPlaylist(ctx, pl); err != nil {
+			writeJSONError(w, http.StatusInternalServerError, "failed to save playlist: "+err.Error())
+			return
+		}
+	}
+
+	if playlists == nil {
+		playlists = []domain.Playlist{}
+	}
+
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"tracks_imported":    len(tracks),
+		"playlists_imported": len(playlists),
+		"playlists":          playlists,
+	})
+}
+
+func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	qLower := strings.ToLower(q)
+
+	localMatches := []domain.Track{}
+	externalCandidates := []domain.AudioCandidate{}
+
+	if q != "" {
+		allTracks, err := s.store.ListAllTracks(r.Context())
+		if err != nil {
+			writeJSONError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		for _, t := range allTracks {
+			if strings.Contains(strings.ToLower(t.Title), qLower) ||
+				strings.Contains(strings.ToLower(t.Artist), qLower) ||
+				strings.Contains(strings.ToLower(t.Album), qLower) {
+				localMatches = append(localMatches, t)
+			}
+		}
+
+		if s.resolver != nil {
+			cands, err := s.resolver.Search(r.Context(), q)
+			if err == nil && cands != nil {
+				externalCandidates = cands
+			}
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"local":    localMatches,
+		"external": externalCandidates,
+	})
+}
+
+type addVirtualRequest struct {
+	Candidate domain.AudioCandidate `json:"candidate"`
+	Download  bool                  `json:"download"`
+	Star      bool                  `json:"star"`
+}
+
+func (s *Server) handleAddVirtual(w http.ResponseWriter, r *http.Request) {
+	var req addVirtualRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid JSON payload: "+err.Error())
+		return
+	}
+
+	cand := req.Candidate
+	title := strings.TrimSpace(cand.Title)
+	if title == "" {
+		writeJSONError(w, http.StatusBadRequest, "candidate title is required")
+		return
+	}
+	artist := strings.TrimSpace(cand.Artist)
+	if artist == "" {
+		artist = "Unknown Artist"
+	}
+	album := strings.TrimSpace(cand.Album)
+	trackID := domain.GenerateTrackID(artist, title)
+
+	sourceType := cand.Provider
+	if sourceType == "" {
+		sourceType = domain.SourceManual
+	}
+	sourceURL := firstNonEmpty(cand.WebpageURL, cand.DownloadURL)
+	coverURL := strings.TrimSpace(cand.ThumbnailURL)
+
+	if !req.Download {
+		now := time.Now().UTC()
+		track := domain.Track{
+			ID:            trackID,
+			Title:         title,
+			Artist:        artist,
+			Album:         album,
+			DurationSec:   cand.DurationSec,
+			FileExt:       "",
+			MimeType:      "",
+			FileSizeBytes: 0,
+			SourceType:    sourceType,
+			SourceURL:     sourceURL,
+			CoverURL:      coverURL,
+			IsStarred:     req.Star,
+			AddedAt:       now,
+			UpdatedAt:     now,
+		}
+		if err := s.store.UpsertTrack(r.Context(), track); err != nil {
+			writeJSONError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		saved, err := s.store.GetTrackByID(r.Context(), trackID)
+		if err != nil {
+			writeJSONError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusCreated, saved)
+		return
+	}
+
+	if s.resolver == nil {
+		writeJSONError(w, http.StatusServiceUnavailable, "media resolver is not configured")
+		return
+	}
+
+	dlCtx, cancel := context.WithTimeout(r.Context(), s.cfg.DownloadTimeout)
+	defer cancel()
+
+	cand.Title = title
+	cand.Artist = artist
+	cand.Album = album
+	cand.Provider = sourceType
+
+	fetchedPath, fetchedExt, err := s.resolver.FetchOriginal(dlCtx, cand, s.cfg.TempDir)
+	if err != nil {
+		writeJSONError(w, http.StatusBadGateway, "failed to fetch audio: "+err.Error())
+		return
+	}
+
+	ext := domain.NormalizeExt(string(fetchedExt))
+	if ext == "" {
+		ext = domain.NormalizeExt(filepath.Ext(fetchedPath))
+	}
+	if ext == "" {
+		ext = domain.ExtM4A
+	}
+	mimeType := ext.MimeType()
+	if ext == "webm" && mimeType == "application/octet-stream" {
+		mimeType = "audio/webm"
+	}
+
+	destPath := filepath.Join(s.cfg.AudioDir, trackID+"."+string(ext))
+	if err := moveFile(fetchedPath, destPath); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "failed to store fetched audio: "+err.Error())
+		return
+	}
+
+	if tags, tagErr := audiotags.ExtractFile(destPath); tagErr == nil && len(tags.Picture) > 0 {
+		s.saveExtractedCover(trackID, tags.Picture, false)
+	} else if coverURL != "" && !s.hasCoverFile(trackID) {
+		s.fetchAndSaveCoverURL(dlCtx, trackID, coverURL)
+	}
+
+	info, err := os.Stat(destPath)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "failed to stat stored audio: "+err.Error())
+		return
+	}
+
+	durationSec := cand.DurationSec
+	if durationSec == 0 {
+		durationSec = audiotags.ProbeDurationSec(r.Context(), destPath)
+	}
+
+	track, err := s.persistTrackAndCache(r.Context(), domain.Track{
+		ID:            trackID,
+		Title:         title,
+		Artist:        artist,
+		Album:         album,
+		DurationSec:   durationSec,
+		FileExt:       ext,
+		MimeType:      mimeType,
+		FileSizeBytes: info.Size(),
+		SourceType:    sourceType,
+		SourceURL:     sourceURL,
+		CoverURL:      coverURL,
+		IsStarred:     req.Star,
+	}, destPath, false)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	writeJSON(w, http.StatusCreated, track)
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if s := strings.TrimSpace(v); s != "" {
+			return s
+		}
+	}
+	return ""
 }
 
 // ── Shared Helpers ──────────────────────────────────────────────────────────

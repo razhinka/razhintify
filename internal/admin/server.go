@@ -65,10 +65,13 @@ func NewServer(cfg Config, store domain.StorageRepository, resolver domain.Media
 func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /{$}", s.handleIndex)
 	s.mux.HandleFunc("GET /api/tracks", s.handleListTracks)
+	s.mux.HandleFunc("GET /api/search", s.handleSearch)
+	s.mux.HandleFunc("POST /api/library/add-virtual", s.handleAddVirtual)
 	s.mux.HandleFunc("POST /api/import/url", s.handleImportURL)
 	s.mux.HandleFunc("POST /api/import/file", s.handleImportFile)
 	s.mux.HandleFunc("POST /api/import/zip", s.handleImportZip)
 	s.mux.HandleFunc("POST /api/import/folder", s.handleImportFolder)
+	s.mux.HandleFunc("POST /api/import/spotify", s.handleImportSpotify)
 	s.mux.HandleFunc("PATCH /api/tracks/{id}", s.handlePatchTrack)
 	s.mux.HandleFunc("POST /api/tracks/reorder", s.handleReorderTracks)
 	s.mux.HandleFunc("GET /api/tracks/{id}/cover", s.handleGetTrackCover)
