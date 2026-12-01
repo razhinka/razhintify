@@ -217,3 +217,57 @@ func TestPlaylists_And_PlayEvents(t *testing.T) {
 		t.Fatalf("unexpected events since: %+v, err=%v", since, err)
 	}
 }
+
+func TestListUnsyncedTracks_And_EvictCloudBackedLRU(t *testing.T) {
+	ctx := context.Background()
+	repo := newTestRepo(t)
+	now := time.Now().UTC()
+
+	// t1: non-starred, unsynced (must appear in ListUnsyncedTracks, must NOT be evicted before upload)
+	// t2: starred, synced to Drive (must NOT appear in ListUnsyncedTracks, CAN be evicted by cloud LRU)
+	// t3: non-starred, synced to Drive, newer than t2
+	tracks := []struct {
+		tr   domain.Track
+		age  time.Duration
+		size int64
+	}{
+		{makeTrack("t1", "Band", "Unsynced", domain.ExtFLAC, domain.SourceManual), 3 * time.Hour, 500},
+		{makeTrack("t2", "Band", "OldCloud", domain.ExtFLAC, domain.SourceManual), 2 * time.Hour, 500},
+		{makeTrack("t3", "Band", "NewCloud", domain.ExtFLAC, domain.SourceManual), 1 * time.Hour, 500},
+	}
+	tracks[1].tr.IsStarred = true
+	tracks[1].tr.GDriveFileID = "gd-2"
+	tracks[2].tr.GDriveFileID = "gd-3"
+
+	for _, item := range tracks {
+		if err := repo.UpsertTrack(ctx, item.tr); err != nil {
+			t.Fatalf("UpsertTrack %s: %v", item.tr.ID, err)
+		}
+		if err := repo.UpsertLocalCache(ctx, domain.LocalCacheEntry{
+			TrackID:        item.tr.ID,
+			LocalPath:      "/cache/" + item.tr.ID + ".flac",
+			SizeBytes:      item.size,
+			LastAccessedAt: now.Add(-item.age),
+			IsPinned:       true,
+		}); err != nil {
+			t.Fatalf("UpsertLocalCache %s: %v", item.tr.ID, err)
+		}
+	}
+
+	unsynced, err := repo.ListUnsyncedTracks(ctx)
+	if err != nil {
+		t.Fatalf("ListUnsyncedTracks: %v", err)
+	}
+	if len(unsynced) != 1 || unsynced[0].ID != "t1" {
+		t.Fatalf("expected [t1] unsynced, got %+v", unsynced)
+	}
+
+	// Total = 1500; limit = 1000 -> must NOT evict t1 (unsynced), must evict t2 (oldest cloud-backed).
+	removed, err := repo.EvictCloudBackedLRUCache(ctx, 1000)
+	if err != nil {
+		t.Fatalf("EvictCloudBackedLRUCache: %v", err)
+	}
+	if len(removed) != 1 || removed[0] != "/cache/t2.flac" {
+		t.Fatalf("expected [/cache/t2.flac] evicted, got %+v", removed)
+	}
+}

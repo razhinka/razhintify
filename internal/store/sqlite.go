@@ -208,6 +208,21 @@ ORDER BY added_at ASC, id ASC;
 	return r.queryTracks(ctx, q)
 }
 
+// ListUnsyncedTracks returns all tracks that have not yet been uploaded to Google Drive.
+func (r *SQLiteRepository) ListUnsyncedTracks(ctx context.Context) ([]domain.Track, error) {
+	const q = `
+SELECT id, title, artist, album, track_number, duration_sec,
+       file_ext, mime_type, file_size_bytes,
+       source_type, source_url, cover_url,
+       gdrive_file_id, gdrive_cover_id, is_starred,
+       added_at, updated_at
+FROM tracks
+WHERE gdrive_file_id = '' OR gdrive_file_id IS NULL
+ORDER BY added_at ASC, id ASC;
+`
+	return r.queryTracks(ctx, q)
+}
+
 func (r *SQLiteRepository) DeleteTrack(ctx context.Context, trackID string) error {
 	if _, err := r.db.ExecContext(ctx, `DELETE FROM tracks WHERE id = ?;`, trackID); err != nil {
 		return fmt.Errorf("store: delete track %q: %w", trackID, err)
@@ -386,6 +401,29 @@ WHERE track_id = ?;
 }
 
 func (r *SQLiteRepository) EvictLRUCache(ctx context.Context, maxBytes int64) ([]string, error) {
+	const candidatesQuery = `
+SELECT track_id, local_path, size_bytes
+FROM local_cache
+WHERE is_pinned = 0
+ORDER BY last_accessed_at ASC, track_id ASC;
+`
+	return r.evictLRUCacheWithQuery(ctx, maxBytes, candidatesQuery)
+}
+
+// EvictCloudBackedLRUCache evicts least-recently-used local cache entries exceeding
+// maxBytes, but ONLY for tracks already backed up on Google Drive (gdrive_file_id != '').
+func (r *SQLiteRepository) EvictCloudBackedLRUCache(ctx context.Context, maxBytes int64) ([]string, error) {
+	const candidatesQuery = `
+SELECT lc.track_id, lc.local_path, lc.size_bytes
+FROM local_cache lc
+INNER JOIN tracks t ON t.id = lc.track_id
+WHERE t.gdrive_file_id != '' AND t.gdrive_file_id IS NOT NULL
+ORDER BY lc.last_accessed_at ASC, lc.track_id ASC;
+`
+	return r.evictLRUCacheWithQuery(ctx, maxBytes, candidatesQuery)
+}
+
+func (r *SQLiteRepository) evictLRUCacheWithQuery(ctx context.Context, maxBytes int64, candidatesQuery string) ([]string, error) {
 	if maxBytes < 0 {
 		maxBytes = 0
 	}
@@ -399,12 +437,7 @@ func (r *SQLiteRepository) EvictLRUCache(ctx context.Context, maxBytes int64) ([
 		return nil, nil
 	}
 
-	rows, err := r.db.QueryContext(ctx, `
-SELECT track_id, local_path, size_bytes
-FROM local_cache
-WHERE is_pinned = 0
-ORDER BY last_accessed_at ASC, track_id ASC;
-`)
+	rows, err := r.db.QueryContext(ctx, candidatesQuery)
 	if err != nil {
 		return nil, fmt.Errorf("store: query lru candidates: %w", err)
 	}

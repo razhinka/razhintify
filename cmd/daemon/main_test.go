@@ -236,9 +236,9 @@ func TestRunSyncCycle_UploadsStarredPullsEventsPublishesManifestAndEvictsCache(t
 	// With maxCacheBytes = 1000, EvictLRUCache must evict oldAudioPath (600) leaving 900 <= 1000.
 	runSyncCycle(ctx, repo, cloud, audioDir, coversDir, 1000)
 
-	// Verify starred track upload & SQLite persistence.
-	if len(cloud.uploadedAudio) != 1 || cloud.uploadedAudio[0].trackID != starredID {
-		t.Fatalf("expected 1 audio upload for %s, got %+v", starredID, cloud.uploadedAudio)
+	// Verify all 3 local tracks (starred and unstarred) are uploaded & persisted.
+	if len(cloud.uploadedAudio) != 3 {
+		t.Fatalf("expected 3 audio uploads (all local tracks), got %+v", cloud.uploadedAudio)
 	}
 	if len(cloud.uploadedCover) != 1 || cloud.uploadedCover[0].trackID != starredID {
 		t.Fatalf("expected 1 cover upload for %s, got %+v", starredID, cloud.uploadedCover)

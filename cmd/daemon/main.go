@@ -250,26 +250,38 @@ func runSyncCycle(
 	}
 
 	if cloud != nil {
-		syncUnsyncedStarredTracks(ctx, repo, cloud, audioDir, coversDir)
+		syncUnsyncedTracks(ctx, repo, cloud, audioDir, coversDir)
 		pullMobilePlayEvents(ctx, repo, cloud)
 		publishCatalogSnapshot(ctx, repo, cloud)
 	}
 
 	if maxCacheBytes > 0 {
-		evictCache(ctx, repo, maxCacheBytes)
+		evictCache(ctx, repo, cloud != nil, maxCacheBytes)
 	}
 }
 
-func syncUnsyncedStarredTracks(
+type allUnsyncedLister interface {
+	ListUnsyncedTracks(ctx context.Context) ([]domain.Track, error)
+}
+
+func syncUnsyncedTracks(
 	ctx context.Context,
 	repo domain.StorageRepository,
 	cloud domain.CloudSyncProvider,
 	audioDir string,
 	coversDir string,
 ) {
-	tracks, err := repo.ListUnsyncedStarredTracks(ctx)
+	var (
+		tracks []domain.Track
+		err    error
+	)
+	if lister, ok := repo.(allUnsyncedLister); ok {
+		tracks, err = lister.ListUnsyncedTracks(ctx)
+	} else {
+		tracks, err = repo.ListUnsyncedStarredTracks(ctx)
+	}
 	if err != nil {
-		log.Printf("[Sync] list unsynced starred tracks: %v", err)
+		log.Printf("[Sync] list unsynced tracks: %v", err)
 		return
 	}
 
@@ -453,8 +465,24 @@ func publishCatalogSnapshot(ctx context.Context, repo domain.StorageRepository, 
 	}
 }
 
-func evictCache(ctx context.Context, repo domain.StorageRepository, maxCacheBytes int64) {
-	removed, err := repo.EvictLRUCache(ctx, maxCacheBytes)
+type cloudBackedLRUEvictor interface {
+	EvictCloudBackedLRUCache(ctx context.Context, maxBytes int64) ([]string, error)
+}
+
+func evictCache(ctx context.Context, repo domain.StorageRepository, cloudEnabled bool, maxCacheBytes int64) {
+	var (
+		removed []string
+		err     error
+	)
+	if cloudEnabled {
+		if evictor, ok := repo.(cloudBackedLRUEvictor); ok {
+			removed, err = evictor.EvictCloudBackedLRUCache(ctx, maxCacheBytes)
+		} else {
+			removed, err = repo.EvictLRUCache(ctx, maxCacheBytes)
+		}
+	} else {
+		removed, err = repo.EvictLRUCache(ctx, maxCacheBytes)
+	}
 	if err != nil {
 		log.Printf("[Cache] LRU eviction failed: %v", err)
 		return
@@ -463,5 +491,8 @@ func evictCache(ctx context.Context, repo domain.StorageRepository, maxCacheByte
 		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
 			log.Printf("[Cache] remove evicted file %s: %v", p, err)
 		}
+	}
+	if len(removed) > 0 {
+		log.Printf("[Cache] LRU evicted %d cached audio files (limit=%d MiB)", len(removed), maxCacheBytes/(1024*1024))
 	}
 }
