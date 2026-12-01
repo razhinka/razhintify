@@ -2253,15 +2253,21 @@ func (s *Server) hydrateSingleTrack(ctx context.Context, t domain.Track) error {
 	}
 
 	var (
-		best        domain.AudioCandidate
-		fetchedPath string
-		fetchedExt  domain.FileExt
-		lastFetch   error
+		best         domain.AudioCandidate
+		fetchedPath  string
+		fetchedExt   domain.FileExt
+		lastFetch    error
+		hitmosFailed bool
 	)
-	for i, cand := range ranked {
-		if i >= 3 {
+	attempts := 0
+	for _, cand := range ranked {
+		if cand.Provider == domain.SourceHitmos && hitmosFailed {
+			continue
+		}
+		if attempts >= 6 {
 			break
 		}
+		attempts++
 		p, ext, fErr := s.resolver.FetchOriginal(dlCtx, cand, s.cfg.TempDir)
 		if fErr == nil {
 			best = cand
@@ -2269,6 +2275,9 @@ func (s *Server) hydrateSingleTrack(ctx context.Context, t domain.Track) error {
 			fetchedExt = ext
 			lastFetch = nil
 			break
+		}
+		if cand.Provider == domain.SourceHitmos && strings.Contains(fErr.Error(), "403") {
+			hitmosFailed = true
 		}
 		lastFetch = fErr
 	}

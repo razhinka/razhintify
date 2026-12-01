@@ -39,7 +39,7 @@ func NewAggregator(providers ...SearchProvider) *Aggregator {
 		Providers:  providers,
 		HTTPClient: &http.Client{Timeout: 60 * time.Second},
 		BinYTDLP:   "yt-dlp",
-		Timeout:    12 * time.Second,
+		Timeout:    25 * time.Second,
 	}
 }
 
@@ -52,7 +52,7 @@ func (a *Aggregator) Search(ctx context.Context, query string) ([]domain.AudioCa
 
 	timeout := a.Timeout
 	if timeout <= 0 {
-		timeout = 12 * time.Second
+		timeout = 25 * time.Second
 	}
 	searchCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()

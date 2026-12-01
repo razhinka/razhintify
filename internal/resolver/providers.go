@@ -249,9 +249,9 @@ type YTDLPProvider struct {
 func NewYouTubeProvider() *YTDLPProvider {
 	return &YTDLPProvider{
 		SourceType: domain.SourceYouTube,
-		Prefix:     "ytsearch10:",
+		Prefix:     "ytsearch5:",
 		BinPath:    "yt-dlp",
-		Limit:      10,
+		Limit:      5,
 	}
 }
 
@@ -315,7 +315,7 @@ func (p *YTDLPProvider) Search(ctx context.Context, query string) ([]domain.Audi
 		return nil, nil
 	}
 
-	searchCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	searchCtx, cancel := context.WithTimeout(ctx, 22*time.Second)
 	defer cancel()
 
 	args := append(p.baseArgs(), "--flat-playlist", "--dump-json", p.Prefix+q)

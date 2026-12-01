@@ -707,15 +707,21 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 		}
 
 		var (
-			cand        domain.AudioCandidate
-			fetchedPath string
-			fetchedExt  domain.FileExt
-			fetchErr    error
+			cand         domain.AudioCandidate
+			fetchedPath  string
+			fetchedExt   domain.FileExt
+			fetchErr     error
+			hitmosFailed bool
 		)
-		for i, c := range candidates {
-			if i >= 3 {
+		attempts := 0
+		for _, c := range candidates {
+			if c.Provider == domain.SourceHitmos && hitmosFailed {
+				continue
+			}
+			if attempts >= 6 {
 				break
 			}
+			attempts++
 			p, ext, err := s.resolver.FetchOriginal(dlCtx, c, s.cfg.TempDir)
 			if err == nil {
 				cand = c
@@ -724,7 +730,10 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 				fetchErr = nil
 				break
 			}
-			log.Printf("[Stream] candidate %d (%s: %s) failed for %s: %v", i+1, c.Provider, c.WebpageURL, rawID, err)
+			if c.Provider == domain.SourceHitmos && strings.Contains(err.Error(), "403") {
+				hitmosFailed = true
+			}
+			log.Printf("[Stream] candidate %d (%s: %s) failed for %s: %v", attempts, c.Provider, c.WebpageURL, rawID, err)
 			fetchErr = err
 		}
 		if fetchErr != nil {
@@ -1048,6 +1057,9 @@ func scoreCandidate(
 	targetTitle, targetArtist string,
 ) int {
 	score := 0
+	if c.Provider == domain.SourceYouTube {
+		score += 15
+	}
 
 	candTokens := tokenizeLowerWords(c.Title)
 	for _, kw := range candidatePenaltyKeywords {
