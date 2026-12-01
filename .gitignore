@@ -1,1 +1,7 @@
 credentials.json
+gdrive_token.json
+daemon.exe
+music.db
+music.db-shm
+music.db-wal
+cache/
