@@ -486,3 +486,42 @@ func TestStream_LazySpotifyTrackResolution(t *testing.T) {
 		t.Fatalf("expected IsPinned=false for non-manual track")
 	}
 }
+
+func TestPickBestCandidate(t *testing.T) {
+	t.Run("penalizes live cover remix nightcore slowed 8d karaoke instrumental", func(t *testing.T) {
+		target := domain.Track{Title: "Instant Crush", Artist: "Daft Punk", DurationSec: 337}
+		cands := []domain.AudioCandidate{
+			{Title: "Instant Crush (Live Cover)", Artist: "Someone", DurationSec: 337, WebpageURL: "https://example.com/1"},
+			{Title: "Instant Crush (Slowed + Remix)", Artist: "Daft Punk", DurationSec: 337, WebpageURL: "https://example.com/2"},
+			{Title: "Instant Crush", Artist: "Daft Punk", DurationSec: 335, WebpageURL: "https://example.com/clean"},
+		}
+		best, ok := PickBestCandidate(cands, target)
+		if !ok || best.WebpageURL != "https://example.com/clean" {
+			t.Fatalf("got (%+v, %v), want clean candidate", best, ok)
+		}
+	})
+
+	t.Run("allows penalty keyword when target title contains it", func(t *testing.T) {
+		target := domain.Track{Title: "Creep (Live)", Artist: "Radiohead", DurationSec: 240}
+		cands := []domain.AudioCandidate{
+			{Title: "Creep (Live)", Artist: "Radiohead", DurationSec: 240, WebpageURL: "https://example.com/live"},
+			{Title: "Creep (Remix)", Artist: "DJ", DurationSec: 240, WebpageURL: "https://example.com/remix"},
+		}
+		best, ok := PickBestCandidate(cands, target)
+		if !ok || best.WebpageURL != "https://example.com/live" {
+			t.Fatalf("got (%+v, %v), want live candidate", best, ok)
+		}
+	})
+
+	t.Run("strongly rewards duration within 10s and artist/title match", func(t *testing.T) {
+		target := domain.Track{Title: "Genesis", Artist: "Justice", DurationSec: 234}
+		cands := []domain.AudioCandidate{
+			{Title: "Genesis", Artist: "Justice", DurationSec: 310, WebpageURL: "https://example.com/long"},
+			{Title: "Genesis", Artist: "Justice", DurationSec: 230, WebpageURL: "https://example.com/exact"},
+		}
+		best, ok := PickBestCandidate(cands, target)
+		if !ok || best.WebpageURL != "https://example.com/exact" {
+			t.Fatalf("got (%+v, %v), want duration-matched candidate", best, ok)
+		}
+	})
+}

@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/google/uuid"
 
@@ -924,7 +925,24 @@ func (s *Server) fetchAndCacheCover(ctx context.Context, id, canonicalID, coverU
 	return imgBytes, true
 }
 
+var candidatePenaltyKeywords = []string{
+	"live",
+	"cover",
+	"remix",
+	"nightcore",
+	"slowed",
+	"8d",
+	"karaoke",
+	"instrumental",
+}
+
 func pickBestCandidate(cands []domain.AudioCandidate, target domain.Track) (domain.AudioCandidate, bool) {
+	return PickBestCandidate(cands, target)
+}
+
+// PickBestCandidate selects the best matching AudioCandidate for target using
+// keyword penalties (live, cover, remix, etc.), duration proximity, and artist/title matching.
+func PickBestCandidate(cands []domain.AudioCandidate, target domain.Track) (domain.AudioCandidate, bool) {
 	var valid []domain.AudioCandidate
 	for _, c := range cands {
 		if c.WebpageURL != "" || c.DownloadURL != "" {
@@ -934,29 +952,84 @@ func pickBestCandidate(cands []domain.AudioCandidate, target domain.Track) (doma
 	if len(valid) == 0 {
 		return domain.AudioCandidate{}, false
 	}
-	if target.DurationSec <= 0 {
-		return valid[0], true
+
+	targetTokens := tokenizeLowerWords(target.Title)
+	targetTitle := strings.ToLower(strings.TrimSpace(target.Title))
+	targetArtist := strings.ToLower(strings.TrimSpace(target.Artist))
+
+	bestIdx := 0
+	bestScore := scoreCandidate(valid[0], target, targetTokens, targetTitle, targetArtist)
+	for i := 1; i < len(valid); i++ {
+		if score := scoreCandidate(valid[i], target, targetTokens, targetTitle, targetArtist); score > bestScore {
+			bestScore = score
+			bestIdx = i
+		}
+	}
+	return valid[bestIdx], true
+}
+
+func scoreCandidate(
+	c domain.AudioCandidate,
+	target domain.Track,
+	targetTokens map[string]struct{},
+	targetTitle, targetArtist string,
+) int {
+	score := 0
+
+	candTokens := tokenizeLowerWords(c.Title)
+	for _, kw := range candidatePenaltyKeywords {
+		if _, inCand := candTokens[kw]; inCand {
+			if _, inTarget := targetTokens[kw]; !inTarget {
+				score -= 50
+			}
+		}
 	}
 
-	bestIdx := -1
-	bestDiff := 21
-	for i, c := range valid {
-		if c.DurationSec <= 0 {
-			continue
-		}
+	if target.DurationSec > 0 && c.DurationSec > 0 {
 		diff := c.DurationSec - target.DurationSec
 		if diff < 0 {
 			diff = -diff
 		}
-		if diff <= 20 && diff < bestDiff {
-			bestDiff = diff
-			bestIdx = i
+		switch {
+		case diff <= 10:
+			score += 50 + (10 - diff)
+		case diff <= 20:
+			score += 20 + (20 - diff)
+		case diff > 60:
+			score -= 20
 		}
 	}
-	if bestIdx >= 0 {
-		return valid[bestIdx], true
+
+	candTitle := strings.ToLower(strings.TrimSpace(c.Title))
+	candArtist := strings.ToLower(strings.TrimSpace(c.Artist))
+
+	if targetTitle != "" {
+		if candTitle == targetTitle {
+			score += 30
+		} else if strings.Contains(candTitle, targetTitle) {
+			score += 15
+		}
 	}
-	return valid[0], true
+	if targetArtist != "" {
+		if candArtist == targetArtist {
+			score += 25
+		} else if strings.Contains(candArtist, targetArtist) || strings.Contains(candTitle, targetArtist) {
+			score += 15
+		}
+	}
+
+	return score
+}
+
+func tokenizeLowerWords(s string) map[string]struct{} {
+	words := strings.FieldsFunc(strings.ToLower(s), func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	})
+	set := make(map[string]struct{}, len(words))
+	for _, w := range words {
+		set[w] = struct{}{}
+	}
+	return set
 }
 
 func (s *Server) resolveLocalAudioFile(ctx context.Context, trackID string) string {

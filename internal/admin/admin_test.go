@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -1453,5 +1454,239 @@ func TestSearchAndAddVirtual(t *testing.T) {
 	}
 	if lc, err := repo.GetLocalCache(ctx, dlTrack.ID); err != nil || lc == nil || lc.IsPinned {
 		t.Fatalf("expected unpinned local_cache entry, got lc=%+v err=%v", lc, err)
+	}
+}
+
+type mockCloudSync struct {
+	uploadedAudio map[string]string
+	uploadedCover map[string]string
+}
+
+func (m *mockCloudSync) EnsureFolderStructure(ctx context.Context) error { return nil }
+func (m *mockCloudSync) UploadTrackAudio(ctx context.Context, trackID string, localPath string, ext domain.FileExt) (string, int64, error) {
+	data, err := os.ReadFile(localPath)
+	if err != nil {
+		return "", 0, err
+	}
+	if m.uploadedAudio == nil {
+		m.uploadedAudio = make(map[string]string)
+	}
+	id := "gdrive-audio-" + trackID
+	m.uploadedAudio[trackID] = id
+	return id, int64(len(data)), nil
+}
+func (m *mockCloudSync) UploadCoverImage(ctx context.Context, trackID string, r io.Reader) (string, error) {
+	if m.uploadedCover == nil {
+		m.uploadedCover = make(map[string]string)
+	}
+	id := "gdrive-cover-" + trackID
+	m.uploadedCover[trackID] = id
+	return id, nil
+}
+func (m *mockCloudSync) DownloadFile(ctx context.Context, fileID string) (io.ReadCloser, error) {
+	return nil, errors.New("not implemented")
+}
+func (m *mockCloudSync) PublishCatalogManifest(ctx context.Context, manifest domain.CatalogManifest) error {
+	return nil
+}
+func (m *mockCloudSync) PullAndAckPlayEvents(ctx context.Context) ([]domain.PlayEvent, error) {
+	return nil, nil
+}
+
+func TestHydratePlaylist_DownloadsUploadsAndEvictsLRU(t *testing.T) {
+	ctx := context.Background()
+	repo, err := store.New(":memory:")
+	if err != nil {
+		t.Fatalf("store.New: %v", err)
+	}
+	t.Cleanup(func() { _ = repo.Close() })
+
+	tmp := t.TempDir()
+	audioDir := filepath.Join(tmp, "audio")
+	coversDir := filepath.Join(tmp, "covers")
+	tempDir := filepath.Join(tmp, "tmp")
+
+	// Seed an older cloud-backed cached track that should be evicted when MaxCacheBytes is exceeded.
+	oldTrackID := domain.GenerateTrackID("Old Artist", "Old Song")
+	oldPath := filepath.Join(audioDir, oldTrackID+".mp3")
+	if err := os.MkdirAll(audioDir, 0o755); err != nil {
+		t.Fatalf("mkdir audioDir: %v", err)
+	}
+	if err := os.WriteFile(oldPath, bytes.Repeat([]byte("A"), 200), 0o644); err != nil {
+		t.Fatalf("write old audio: %v", err)
+	}
+	oldTime := time.Now().UTC().Add(-2 * time.Hour)
+	if err := repo.UpsertTrack(ctx, domain.Track{
+		ID:            oldTrackID,
+		Title:         "Old Song",
+		Artist:        "Old Artist",
+		DurationSec:   180,
+		FileExt:       domain.ExtMP3,
+		MimeType:      "audio/mpeg",
+		FileSizeBytes: 200,
+		SourceType:    domain.SourceYouTube,
+		GDriveFileID:  "gdrive-old-track",
+		AddedAt:       oldTime,
+		UpdatedAt:     oldTime,
+	}); err != nil {
+		t.Fatalf("UpsertTrack(old): %v", err)
+	}
+	if err := repo.UpsertLocalCache(ctx, domain.LocalCacheEntry{
+		TrackID:        oldTrackID,
+		LocalPath:      oldPath,
+		SizeBytes:      200,
+		LastAccessedAt: oldTime,
+		IsPinned:       false,
+	}); err != nil {
+		t.Fatalf("UpsertLocalCache(old): %v", err)
+	}
+
+	// Seed 2 virtual tracks in a playlist.
+	t1 := domain.Track{
+		ID:          domain.GenerateTrackID("Daft Punk", "Instant Crush"),
+		Title:       "Instant Crush",
+		Artist:      "Daft Punk",
+		DurationSec: 337,
+		SourceType:  domain.SourceManual,
+		AddedAt:     time.Now().UTC(),
+		UpdatedAt:   time.Now().UTC(),
+	}
+	t2 := domain.Track{
+		ID:          domain.GenerateTrackID("Justice", "Genesis"),
+		Title:       "Genesis",
+		Artist:      "Justice",
+		DurationSec: 234,
+		SourceType:  domain.SourceManual,
+		AddedAt:     time.Now().UTC(),
+		UpdatedAt:   time.Now().UTC(),
+	}
+	for _, tr := range []domain.Track{t1, t2} {
+		if err := repo.UpsertTrack(ctx, tr); err != nil {
+			t.Fatalf("UpsertTrack(%s): %v", tr.ID, err)
+		}
+	}
+	if err := repo.UpsertPlaylist(ctx, domain.Playlist{
+		ID:       "pl-hydrate",
+		Name:     "Hydrate Me",
+		TrackIDs: []string{t1.ID, t2.ID},
+	}); err != nil {
+		t.Fatalf("UpsertPlaylist: %v", err)
+	}
+
+	var fetchedURLs []string
+	res := &mockResolver{
+		searchFn: func(ctx context.Context, query string) ([]domain.AudioCandidate, error) {
+			if strings.Contains(query, "Instant Crush") {
+				return []domain.AudioCandidate{
+					{
+						Provider:    domain.SourceYouTube,
+						Title:       "Instant Crush (Live Cover)",
+						Artist:      "Random Cover Band",
+						DurationSec: 336,
+						WebpageURL:  "https://example.com/trap-live-cover",
+					},
+					{
+						Provider:    domain.SourceYouTube,
+						Title:       "Instant Crush",
+						Artist:      "Daft Punk",
+						DurationSec: 337,
+						WebpageURL:  "https://example.com/clean-instant-crush",
+					},
+				}, nil
+			}
+			return []domain.AudioCandidate{
+				{
+					Provider:    domain.SourceYouTube,
+					Title:       "Genesis",
+					Artist:      "Justice",
+					DurationSec: 234,
+					WebpageURL:  "https://example.com/clean-genesis",
+				},
+			}, nil
+		},
+		fetchFn: func(ctx context.Context, cand domain.AudioCandidate, destDir string) (string, domain.FileExt, error) {
+			fetchedURLs = append(fetchedURLs, cand.WebpageURL)
+			f, err := os.CreateTemp(destDir, "fetched-*.mp3")
+			if err != nil {
+				return "", "", err
+			}
+			_, _ = f.Write(bytes.Repeat([]byte("B"), 150))
+			_ = f.Close()
+			return f.Name(), domain.ExtMP3, nil
+		},
+	}
+	cloud := &mockCloudSync{}
+
+	srv, err := NewServer(Config{
+		AudioDir:        audioDir,
+		CoversDir:       coversDir,
+		TempDir:         tempDir,
+		DownloadTimeout: 10 * time.Second,
+		MaxCacheBytes:   350, // Old(200) + T1(150) = 350; adding T2(150) -> 500 > 350 -> evicts Old(200)
+		HydrateDelay:    1 * time.Millisecond,
+	}, repo, res, cloud)
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+
+	reqBody, _ := json.Marshal(map[string]string{"playlist_id": "pl-hydrate"})
+	startReq := httptest.NewRequest(http.MethodPost, "/api/hydrate", bytes.NewReader(reqBody))
+	startReq.Header.Set("Content-Type", "application/json")
+	startRec := httptest.NewRecorder()
+	srv.ServeHTTP(startRec, startReq)
+	if startRec.Code != http.StatusAccepted {
+		t.Fatalf("POST /api/hydrate: status=%d body=%s", startRec.Code, startRec.Body.String())
+	}
+
+	var status hydrateStatusResponse
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		stReq := httptest.NewRequest(http.MethodGet, "/api/hydrate/status", nil)
+		stRec := httptest.NewRecorder()
+		srv.ServeHTTP(stRec, stReq)
+		if stRec.Code != http.StatusOK {
+			t.Fatalf("GET /api/hydrate/status: status=%d body=%s", stRec.Code, stRec.Body.String())
+		}
+		if err := json.Unmarshal(stRec.Body.Bytes(), &status); err != nil {
+			t.Fatalf("unmarshal status: %v", err)
+		}
+		if !status.Running {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	if status.Running {
+		t.Fatalf("hydration did not finish before deadline: %+v", status)
+	}
+	if status.Total != 2 || status.Done != 2 || status.Succeeded != 2 || status.Failed != 0 {
+		t.Fatalf("unexpected hydration status: %+v", status)
+	}
+
+	// Verify trap candidate was skipped in favor of the clean candidate.
+	if len(fetchedURLs) != 2 || fetchedURLs[0] != "https://example.com/clean-instant-crush" {
+		t.Fatalf("expected clean candidate to be fetched first, got %v", fetchedURLs)
+	}
+
+	// Verify GDriveFileID was persisted for both hydrated tracks.
+	for _, tid := range []string{t1.ID, t2.ID} {
+		got, err := repo.GetTrackByID(ctx, tid)
+		if err != nil {
+			t.Fatalf("GetTrackByID(%s): %v", tid, err)
+		}
+		if got.GDriveFileID != "gdrive-audio-"+tid {
+			t.Fatalf("track %s GDriveFileID = %q, want %q", tid, got.GDriveFileID, "gdrive-audio-"+tid)
+		}
+		if got.FileSizeBytes != 150 {
+			t.Fatalf("track %s FileSizeBytes = %d, want 150", tid, got.FileSizeBytes)
+		}
+	}
+
+	// Verify old cloud-backed cache entry and file were evicted by LRU.
+	if lc, err := repo.GetLocalCache(ctx, oldTrackID); err != nil || lc != nil {
+		t.Fatalf("expected old track to be evicted from local_cache, got lc=%+v err=%v", lc, err)
+	}
+	if _, err := os.Stat(oldPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected old audio file %s to be deleted, stat err=%v", oldPath, err)
 	}
 }

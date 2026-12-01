@@ -5,10 +5,13 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"razhintify/internal/domain"
 )
+
+const defaultHydrateDelay = 1 * time.Second
 
 // Config configures local storage paths and timeouts for the Web Library Studio server.
 type Config struct {
@@ -16,15 +19,19 @@ type Config struct {
 	CoversDir       string
 	TempDir         string
 	DownloadTimeout time.Duration
+	MaxCacheBytes   int64
+	HydrateDelay    time.Duration
 }
 
 // Server serves the Web Library Studio UI and REST API on :4041.
 type Server struct {
-	cfg      Config
-	store    domain.StorageRepository
-	resolver domain.MediaResolver
-	cloud    domain.CloudSyncProvider
-	mux      *http.ServeMux
+	cfg       Config
+	store     domain.StorageRepository
+	resolver  domain.MediaResolver
+	cloud     domain.CloudSyncProvider
+	mux       *http.ServeMux
+	hydrateMu sync.Mutex
+	hydrate   hydrateState
 }
 
 // NewServer creates a new Web Library Studio server and ensures required directories exist.
@@ -43,6 +50,9 @@ func NewServer(cfg Config, store domain.StorageRepository, resolver domain.Media
 	}
 	if cfg.DownloadTimeout <= 0 {
 		cfg.DownloadTimeout = 90 * time.Second
+	}
+	if cfg.HydrateDelay <= 0 {
+		cfg.HydrateDelay = defaultHydrateDelay
 	}
 
 	for _, dir := range []string{cfg.AudioDir, cfg.CoversDir, cfg.TempDir} {
@@ -84,6 +94,9 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/playlists", s.handleListPlaylists)
 	s.mux.HandleFunc("POST /api/playlists", s.handleUpsertPlaylist)
 	s.mux.HandleFunc("DELETE /api/playlists/{id}", s.handleDeletePlaylist)
+	s.mux.HandleFunc("POST /api/hydrate", s.handleStartHydrate)
+	s.mux.HandleFunc("GET /api/hydrate/status", s.handleHydrateStatus)
+	s.mux.HandleFunc("POST /api/hydrate/cancel", s.handleCancelHydrate)
 }
 
 // ServeHTTP applies CORS headers and dispatches requests through the Go 1.22+ ServeMux.

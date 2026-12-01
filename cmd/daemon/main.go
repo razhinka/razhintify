@@ -83,6 +83,7 @@ func main() {
 	audioDir := filepath.Join(*cacheDir, "audio")
 	coversDir := filepath.Join(*cacheDir, "covers")
 	tempDir := filepath.Join(*cacheDir, "tmp")
+	maxCacheBytes := *maxCacheMB * 1024 * 1024
 
 	subsonicSrv, err := subsonic.NewServer(subsonic.Config{
 		AudioDir:  audioDir,
@@ -94,9 +95,10 @@ func main() {
 	}
 
 	adminSrv, err := admin.NewServer(admin.Config{
-		AudioDir:  audioDir,
-		CoversDir: coversDir,
-		TempDir:   tempDir,
+		AudioDir:      audioDir,
+		CoversDir:     coversDir,
+		TempDir:       tempDir,
+		MaxCacheBytes: maxCacheBytes,
 	}, repo, res, cloud)
 	if err != nil {
 		log.Fatalf("[Daemon] init Admin server: %v", err)
@@ -112,8 +114,6 @@ func main() {
 		Handler:           adminSrv,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
-
-	maxCacheBytes := *maxCacheMB * 1024 * 1024
 
 	var wg sync.WaitGroup
 

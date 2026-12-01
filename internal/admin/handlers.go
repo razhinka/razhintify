@@ -25,6 +25,7 @@ import (
 	"razhintify/internal/audiotags"
 	"razhintify/internal/domain"
 	"razhintify/internal/spotify"
+	"razhintify/internal/subsonic"
 )
 
 const (
@@ -2001,6 +2002,380 @@ func moveFile(src, dst string) error {
 	_ = in.Close()
 	_ = os.Remove(src)
 	return nil
+}
+
+// ── Background Hydration ────────────────────────────────────────────────────
+
+var errPlaylistNotFound = errors.New("playlist not found")
+
+type hydrateState struct {
+	running      bool
+	total        int
+	done         int
+	succeeded    int
+	failed       int
+	currentTrack string
+	lastError    string
+	cancel       context.CancelFunc
+}
+
+type hydrateStatusResponse struct {
+	Running      bool   `json:"running"`
+	Total        int    `json:"total"`
+	Done         int    `json:"done"`
+	Succeeded    int    `json:"succeeded"`
+	Failed       int    `json:"failed"`
+	CurrentTrack string `json:"current_track"`
+	LastError    string `json:"last_error"`
+}
+
+func (s *Server) hydrateStatusLocked() hydrateStatusResponse {
+	return hydrateStatusResponse{
+		Running:      s.hydrate.running,
+		Total:        s.hydrate.total,
+		Done:         s.hydrate.done,
+		Succeeded:    s.hydrate.succeeded,
+		Failed:       s.hydrate.failed,
+		CurrentTrack: s.hydrate.currentTrack,
+		LastError:    s.hydrate.lastError,
+	}
+}
+
+func (s *Server) handleStartHydrate(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		PlaylistID string `json:"playlist_id"`
+	}
+	if r.Body != nil {
+		if err := decodeJSON(r, &req); err != nil && !errors.Is(err, io.EOF) {
+			writeJSONError(w, http.StatusBadRequest, "invalid JSON payload: "+err.Error())
+			return
+		}
+	}
+	if s.resolver == nil {
+		writeJSONError(w, http.StatusServiceUnavailable, "media resolver is not configured")
+		return
+	}
+
+	s.hydrateMu.Lock()
+	if s.hydrate.running {
+		status := s.hydrateStatusLocked()
+		s.hydrateMu.Unlock()
+		writeJSON(w, http.StatusConflict, status)
+		return
+	}
+	s.hydrateMu.Unlock()
+
+	pending, err := s.collectHydrationTracks(r.Context(), strings.TrimSpace(req.PlaylistID))
+	if err != nil {
+		if errors.Is(err, errPlaylistNotFound) {
+			writeJSONError(w, http.StatusNotFound, err.Error())
+			return
+		}
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	s.hydrateMu.Lock()
+	if s.hydrate.running {
+		status := s.hydrateStatusLocked()
+		s.hydrateMu.Unlock()
+		writeJSON(w, http.StatusConflict, status)
+		return
+	}
+	if len(pending) == 0 {
+		s.hydrate = hydrateState{}
+		status := s.hydrateStatusLocked()
+		s.hydrateMu.Unlock()
+		writeJSON(w, http.StatusAccepted, status)
+		return
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	s.hydrate = hydrateState{
+		running: true,
+		total:   len(pending),
+		cancel:  cancel,
+	}
+	status := s.hydrateStatusLocked()
+	s.hydrateMu.Unlock()
+
+	go s.runHydration(ctx, cancel, pending)
+	writeJSON(w, http.StatusAccepted, status)
+}
+
+func (s *Server) handleHydrateStatus(w http.ResponseWriter, r *http.Request) {
+	s.hydrateMu.Lock()
+	status := s.hydrateStatusLocked()
+	s.hydrateMu.Unlock()
+	writeJSON(w, http.StatusOK, status)
+}
+
+func (s *Server) handleCancelHydrate(w http.ResponseWriter, r *http.Request) {
+	s.hydrateMu.Lock()
+	if s.hydrate.cancel != nil {
+		s.hydrate.cancel()
+	}
+	status := s.hydrateStatusLocked()
+	s.hydrateMu.Unlock()
+	writeJSON(w, http.StatusOK, status)
+}
+
+func (s *Server) collectHydrationTracks(ctx context.Context, playlistID string) ([]domain.Track, error) {
+	var candidates []domain.Track
+	if playlistID != "" {
+		playlists, err := s.store.ListPlaylists(ctx)
+		if err != nil {
+			return nil, err
+		}
+		var target *domain.Playlist
+		for i := range playlists {
+			if playlists[i].ID == playlistID {
+				target = &playlists[i]
+				break
+			}
+		}
+		if target == nil {
+			return nil, errPlaylistNotFound
+		}
+		seen := make(map[string]struct{}, len(target.TrackIDs))
+		for _, tid := range target.TrackIDs {
+			if _, ok := seen[tid]; ok {
+				continue
+			}
+			seen[tid] = struct{}{}
+			t, err := s.store.GetTrackByID(ctx, tid)
+			if err != nil {
+				if errors.Is(err, domain.ErrTrackNotFound) {
+					continue
+				}
+				return nil, err
+			}
+			candidates = append(candidates, *t)
+		}
+	} else {
+		all, err := s.store.ListAllTracks(ctx)
+		if err != nil {
+			return nil, err
+		}
+		candidates = all
+	}
+
+	var pending []domain.Track
+	for _, t := range candidates {
+		if t.GDriveFileID != "" {
+			continue
+		}
+		if t.FileSizeBytes == 0 || !s.hasLocalAudioFile(ctx, t) {
+			pending = append(pending, t)
+		}
+	}
+	return pending, nil
+}
+
+func (s *Server) hasLocalAudioFile(ctx context.Context, t domain.Track) bool {
+	if cached, err := s.store.GetLocalCache(ctx, t.ID); err == nil && cached != nil && cached.LocalPath != "" {
+		if info, statErr := os.Stat(cached.LocalPath); statErr == nil && !info.IsDir() {
+			return true
+		}
+	}
+	if ext := domain.NormalizeExt(string(t.FileExt)); ext != "" {
+		p := filepath.Join(s.cfg.AudioDir, t.ID+"."+string(ext))
+		if info, statErr := os.Stat(p); statErr == nil && !info.IsDir() {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) runHydration(ctx context.Context, cancel context.CancelFunc, tracks []domain.Track) {
+	defer func() {
+		cancel()
+		s.hydrateMu.Lock()
+		s.hydrate.running = false
+		s.hydrate.currentTrack = ""
+		s.hydrate.cancel = nil
+		s.hydrateMu.Unlock()
+	}()
+
+	for i, t := range tracks {
+		if i > 0 && s.cfg.HydrateDelay > 0 {
+			timer := time.NewTimer(s.cfg.HydrateDelay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
+		}
+		if ctx.Err() != nil {
+			return
+		}
+
+		label := strings.TrimSpace(t.Artist + " - " + t.Title)
+		if t.Artist == "" {
+			label = t.Title
+		}
+		s.hydrateMu.Lock()
+		s.hydrate.currentTrack = label
+		s.hydrateMu.Unlock()
+
+		err := s.hydrateSingleTrack(ctx, t)
+		if ctx.Err() != nil {
+			return
+		}
+
+		s.hydrateMu.Lock()
+		s.hydrate.done++
+		if err != nil {
+			s.hydrate.failed++
+			s.hydrate.lastError = err.Error()
+		} else {
+			s.hydrate.succeeded++
+		}
+		s.hydrateMu.Unlock()
+	}
+}
+
+func (s *Server) hydrateSingleTrack(ctx context.Context, t domain.Track) error {
+	dlCtx, dlCancel := context.WithTimeout(ctx, s.cfg.DownloadTimeout)
+	defer dlCancel()
+
+	query := strings.TrimSpace(t.Artist + " " + t.Title)
+	cands, err := s.resolver.Search(dlCtx, query)
+	if err != nil {
+		return fmt.Errorf("search %q: %w", query, err)
+	}
+	best, ok := subsonic.PickBestCandidate(cands, t)
+	if !ok {
+		return fmt.Errorf("no matching audio candidate for %q", query)
+	}
+
+	fetchedPath, fetchedExt, err := s.resolver.FetchOriginal(dlCtx, best, s.cfg.TempDir)
+	if err != nil {
+		return fmt.Errorf("fetch %q: %w", query, err)
+	}
+
+	ext := domain.NormalizeExt(string(fetchedExt))
+	if ext == "" {
+		ext = domain.NormalizeExt(filepath.Ext(fetchedPath))
+	}
+	if ext == "" {
+		ext = domain.ExtM4A
+	}
+	mimeType := ext.MimeType()
+	if ext == "webm" && mimeType == "application/octet-stream" {
+		mimeType = "audio/webm"
+	}
+
+	destPath := filepath.Join(s.cfg.AudioDir, t.ID+"."+string(ext))
+	if err := moveFile(fetchedPath, destPath); err != nil {
+		_ = os.Remove(fetchedPath)
+		return fmt.Errorf("store audio %s: %w", t.ID, err)
+	}
+
+	info, err := os.Stat(destPath)
+	if err != nil {
+		return fmt.Errorf("stat audio %s: %w", t.ID, err)
+	}
+
+	if tags, tagErr := audiotags.ExtractFile(destPath); tagErr == nil && len(tags.Picture) > 0 {
+		s.saveExtractedCover(t.ID, tags.Picture, false)
+	} else if !s.hasCoverFile(t.ID) {
+		coverURL := strings.TrimSpace(t.CoverURL)
+		if coverURL == "" {
+			coverURL = strings.TrimSpace(best.ThumbnailURL)
+		}
+		if coverURL != "" {
+			s.fetchAndSaveCoverURL(dlCtx, t.ID, coverURL)
+			if t.CoverURL == "" {
+				t.CoverURL = coverURL
+			}
+		}
+	}
+
+	if t.DurationSec <= 0 {
+		if dur := audiotags.ProbeDurationSec(dlCtx, destPath); dur > 0 {
+			t.DurationSec = dur
+		} else if best.DurationSec > 0 {
+			t.DurationSec = best.DurationSec
+		}
+	}
+
+	t.FileExt = ext
+	t.MimeType = mimeType
+	t.FileSizeBytes = info.Size()
+	if (t.SourceType == "" || t.SourceType == domain.SourceManual) && best.Provider != "" {
+		t.SourceType = best.Provider
+	}
+	if t.SourceURL == "" {
+		if best.WebpageURL != "" {
+			t.SourceURL = best.WebpageURL
+		} else if best.DownloadURL != "" {
+			t.SourceURL = best.DownloadURL
+		}
+	}
+
+	persisted, err := s.persistTrackAndCache(ctx, t, destPath, false)
+	if err != nil {
+		return fmt.Errorf("persist %s: %w", t.ID, err)
+	}
+	t = *persisted
+
+	if s.cloud != nil {
+		fileID, sizeBytes, err := s.cloud.UploadTrackAudio(ctx, t.ID, destPath, t.FileExt)
+		if err != nil {
+			return fmt.Errorf("upload audio %s: %w", t.ID, err)
+		}
+		t.GDriveFileID = fileID
+		if t.FileSizeBytes == 0 && sizeBytes > 0 {
+			t.FileSizeBytes = sizeBytes
+		}
+		if t.GDriveCoverID == "" {
+			for _, p := range s.coverPathsForID(t.ID) {
+				if st, statErr := os.Stat(p); statErr != nil || st.IsDir() {
+					continue
+				}
+				if f, openErr := os.Open(p); openErr == nil {
+					if coverID, uploadErr := s.cloud.UploadCoverImage(ctx, t.ID, f); uploadErr == nil && coverID != "" {
+						t.GDriveCoverID = coverID
+					}
+					_ = f.Close()
+				}
+				break
+			}
+		}
+		t.UpdatedAt = time.Now().UTC()
+		if err := s.store.UpsertTrack(ctx, t); err != nil {
+			return fmt.Errorf("persist cloud ids %s: %w", t.ID, err)
+		}
+		if s.cfg.MaxCacheBytes > 0 {
+			s.evictHydrationCache(ctx)
+		}
+	}
+
+	return nil
+}
+
+type cloudBackedLRUEvictor interface {
+	EvictCloudBackedLRUCache(ctx context.Context, maxBytes int64) ([]string, error)
+}
+
+func (s *Server) evictHydrationCache(ctx context.Context) {
+	var (
+		removed []string
+		err     error
+	)
+	if evictor, ok := s.store.(cloudBackedLRUEvictor); ok {
+		removed, err = evictor.EvictCloudBackedLRUCache(ctx, s.cfg.MaxCacheBytes)
+	} else {
+		removed, err = s.store.EvictLRUCache(ctx, s.cfg.MaxCacheBytes)
+	}
+	if err != nil {
+		return
+	}
+	for _, p := range removed {
+		_ = os.Remove(p)
+	}
 }
 
 func decodeJSON(r *http.Request, dst any) error {

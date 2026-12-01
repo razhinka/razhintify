@@ -124,6 +124,11 @@
   .album-tile-title { font-weight: bold; font-size: 12px; margin-bottom: 2px; word-break: break-word; }
   .album-tile-artist { font-size: 11px; color: #333333; margin-bottom: 4px; word-break: break-word; }
   .album-tile-sub { font-family: "Courier New", Courier, monospace; font-size: 11px; color: #555555; }
+  #albums-search-input { margin-bottom: 8px; }
+  #albums-list {
+    max-height: 360px; overflow-y: auto; border: 1px solid #888888;
+    padding: 6px; background: #fafaf8;
+  }
 </style>
 </head>
 <body>
@@ -159,8 +164,13 @@
               <button type="button" id="view-albums-btn" class="btn btn-sm view-btn">Albums</button>
             </span>
             <span id="library-stats" class="muted">0 tracks</span>
+            <button type="button" id="hydrate-all-btn" class="btn btn-sm">Download Missing (Cloud)</button>
             <button type="button" id="refresh-btn" class="btn">Refresh</button>
           </div>
+        </div>
+        <div id="hydrate-status-bar" class="playlist-card hidden">
+          <span id="hydrate-status-text"></span>
+          <button type="button" id="hydrate-cancel-btn" class="btn btn-sm btn-danger">Stop</button>
         </div>
         <div id="tracks-table-wrap" class="table-wrap">
           <table border="1" cellspacing="0" cellpadding="6">
@@ -367,6 +377,7 @@
 
         <fieldset>
           <legend>Detected Albums</legend>
+          <input id="albums-search-input" type="text" placeholder="Filter detected albums...">
           <div id="albums-list" class="muted">Loading albums...</div>
         </fieldset>
       </div>
@@ -1020,9 +1031,16 @@
       counts[name] = (counts[name] || 0) + 1;
     });
     const el = document.getElementById("albums-list");
-    const keys = Object.keys(counts).sort();
-    if (keys.length === 0) {
+    const filterEl = document.getElementById("albums-search-input");
+    const filter = filterEl ? filterEl.value.trim().toLowerCase() : "";
+    const allKeys = Object.keys(counts).sort();
+    if (allKeys.length === 0) {
       el.innerHTML = '<div class="muted">No albums yet.</div>';
+      return;
+    }
+    const keys = filter ? allKeys.filter(name => name.toLowerCase().includes(filter)) : allKeys;
+    if (keys.length === 0) {
+      el.innerHTML = '<div class="muted">No matching albums.</div>';
       return;
     }
     el.innerHTML = keys.map(name =>
@@ -1032,6 +1050,8 @@
       '</div>'
     ).join("");
   }
+
+  document.getElementById("albums-search-input").addEventListener("input", renderAlbums);
 
   document.getElementById("albums-list").addEventListener("click", (e) => {
     const btn = e.target.closest("button[data-album]");
@@ -1107,6 +1127,7 @@
         (pl.comment ? '<div class="muted">' + escapeHtml(pl.comment) + '</div>' : '') +
         '</div>' +
         '<div class="actions">' +
+          '<button type="button" class="btn btn-sm" data-pl-hydrate="' + escapeHtml(pl.id) + '">Download Missing</button>' +
           '<button type="button" class="btn btn-sm" data-pl-edit="' + escapeHtml(pl.id) + '">Edit</button>' +
           '<button type="button" class="btn btn-sm btn-danger" data-pl-del="' + escapeHtml(pl.id) + '">Delete</button>' +
         '</div>' +
@@ -1130,9 +1151,12 @@
   }
 
   document.getElementById("playlists-list").addEventListener("click", async (e) => {
+    const hydrateBtn = e.target.closest("button[data-pl-hydrate]");
     const editBtn = e.target.closest("button[data-pl-edit]");
     const delBtn = e.target.closest("button[data-pl-del]");
-    if (editBtn) {
+    if (hydrateBtn) {
+      await startHydrate(hydrateBtn.dataset.plHydrate);
+    } else if (editBtn) {
       const pl = playlistsCache.find(p => p.id === editBtn.dataset.plEdit);
       if (!pl) return;
       document.getElementById("pl-id").value = pl.id;
@@ -1313,6 +1337,104 @@
     loadTracks();
   });
 
+  let hydratePollTimer = null;
+  let hydrateWasRunning = false;
+
+  function formatHydrateStatus(st) {
+    const total = st.total || 0;
+    const ok = st.ok !== undefined ? st.ok : (st.succeeded || 0);
+    const err = st.err !== undefined ? st.err : (st.failed || 0);
+    const done = st.done !== undefined ? st.done : (st.completed !== undefined ? st.completed : (ok + err));
+    const current = st.current || st.current_track || st.track || "";
+    let msg = "Hydrating " + done + " / " + total;
+    if (current) msg += ": " + current;
+    msg += " (ok: " + ok + ", err: " + err + ")";
+    return msg;
+  }
+
+  function stopHydratePolling() {
+    if (hydratePollTimer) {
+      clearInterval(hydratePollTimer);
+      hydratePollTimer = null;
+    }
+  }
+
+  async function checkHydrateStatus() {
+    const bar = document.getElementById("hydrate-status-bar");
+    const textEl = document.getElementById("hydrate-status-text");
+    const allBtn = document.getElementById("hydrate-all-btn");
+    try {
+      const st = await api("/api/hydrate/status");
+      if (st.running) {
+        hydrateWasRunning = true;
+        bar.classList.remove("hidden");
+        textEl.textContent = formatHydrateStatus(st);
+        if (allBtn) allBtn.disabled = true;
+        if (!hydratePollTimer) {
+          hydratePollTimer = setInterval(checkHydrateStatus, 1500);
+        }
+      } else {
+        stopHydratePolling();
+        if (allBtn) allBtn.disabled = false;
+        bar.classList.add("hidden");
+        if (hydrateWasRunning) {
+          hydrateWasRunning = false;
+          const ok = st.ok !== undefined ? st.ok : (st.succeeded || 0);
+          const err = st.err !== undefined ? st.err : (st.failed || 0);
+          showToast("Hydration finished (ok: " + ok + ", err: " + err + ")", err > 0 ? "error" : "ok");
+          await loadTracks();
+        }
+      }
+    } catch (_) {
+      stopHydratePolling();
+      if (allBtn) allBtn.disabled = false;
+    }
+  }
+
+  async function startHydrate(playlistID) {
+    const bar = document.getElementById("hydrate-status-bar");
+    const textEl = document.getElementById("hydrate-status-text");
+    const allBtn = document.getElementById("hydrate-all-btn");
+    const payload = playlistID ? { playlist_id: playlistID } : {};
+    try {
+      if (allBtn) allBtn.disabled = true;
+      await api("/api/hydrate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+      });
+      hydrateWasRunning = true;
+      bar.classList.remove("hidden");
+      textEl.textContent = "Starting hydration...";
+      stopHydratePolling();
+      await checkHydrateStatus();
+      if (hydrateWasRunning && !hydratePollTimer) {
+        hydratePollTimer = setInterval(checkHydrateStatus, 1500);
+      }
+    } catch (err) {
+      if (allBtn) allBtn.disabled = false;
+      showToast("Failed to start hydration: " + err.message, "error");
+    }
+  }
+
+  document.getElementById("hydrate-all-btn").addEventListener("click", () => {
+    startHydrate("");
+  });
+
+  document.getElementById("hydrate-cancel-btn").addEventListener("click", async () => {
+    const btn = document.getElementById("hydrate-cancel-btn");
+    btn.disabled = true;
+    try {
+      await api("/api/hydrate/cancel", { method: "POST" });
+      showToast("Stopping hydration...", "ok");
+      await checkHydrateStatus();
+    } catch (err) {
+      showToast("Failed to stop hydration: " + err.message, "error");
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
   document.getElementById("search-btn").addEventListener("click", loadTracks);
   document.getElementById("refresh-btn").addEventListener("click", loadTracks);
   document.getElementById("album-filter").addEventListener("change", () => {
@@ -1324,6 +1446,7 @@
   });
 
   loadTracks();
+  checkHydrateStatus();
 })();
 </script>
 </body>
