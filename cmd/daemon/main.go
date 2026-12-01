@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -23,6 +24,7 @@ import (
 	"razhintify/internal/resolver"
 	"razhintify/internal/store"
 	"razhintify/internal/subsonic"
+	"razhintify/internal/telegram"
 )
 
 const (
@@ -44,6 +46,8 @@ func main() {
 	cacheDir := flag.String("cache-dir", "cache", "Base directory for audio, cover, and temp caches")
 	maxCacheMB := flag.Int64("max-cache-mb", 4096, "Maximum unpinned local cache size in MiB (<= 0 disables eviction)")
 	syncInterval := flag.Duration("sync-interval", 2*time.Minute, "Interval between background Google Drive sync cycles")
+	tgToken := flag.String("tg-token", "", "Telegram Bot API token (or set TELEGRAM_BOT_TOKEN)")
+	tgAllowedUser := flag.Int64("tg-allowed-user", 0, "Optional Telegram user ID allowed to use the bot (or set TELEGRAM_ALLOWED_USER_ID)")
 	flag.Parse()
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -128,6 +132,39 @@ func main() {
 		defer wg.Done()
 		runSyncWorker(ctx, repo, cloud, audioDir, coversDir, maxCacheBytes, *syncInterval)
 	}()
+
+	resolvedTGToken := strings.TrimSpace(*tgToken)
+	if resolvedTGToken == "" {
+		resolvedTGToken = strings.TrimSpace(os.Getenv("TELEGRAM_BOT_TOKEN"))
+	}
+	resolvedTGUser := *tgAllowedUser
+	if resolvedTGUser == 0 {
+		if raw := strings.TrimSpace(os.Getenv("TELEGRAM_ALLOWED_USER_ID")); raw != "" {
+			if parsed, parseErr := strconv.ParseInt(raw, 10, 64); parseErr == nil {
+				resolvedTGUser = parsed
+			}
+		}
+	}
+	if resolvedTGToken != "" {
+		tgBot, tgErr := telegram.New(telegram.Config{
+			Token:         resolvedTGToken,
+			AllowedUserID: resolvedTGUser,
+			AudioDir:      audioDir,
+			CoversDir:     coversDir,
+			TempDir:       tempDir,
+		}, repo)
+		if tgErr != nil {
+			log.Printf("[Telegram] init failed: %v", tgErr)
+		} else {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				tgBot.Run(ctx)
+			}()
+		}
+	} else {
+		log.Printf("[Telegram] disabled (set -tg-token or TELEGRAM_BOT_TOKEN to enable)")
+	}
 
 	serveErrCh := make(chan error, 2)
 
