@@ -524,6 +524,18 @@ func TestPickBestCandidate(t *testing.T) {
 			t.Fatalf("got (%+v, %v), want duration-matched candidate", best, ok)
 		}
 	})
+
+	t.Run("ignores non-downloadable Deezer metadata-only candidates", func(t *testing.T) {
+		target := domain.Track{Title: "Relax", Artist: "Vacations", DurationSec: 158}
+		cands := []domain.AudioCandidate{
+			{Provider: domain.SourceDeezer, Title: "Relax", Artist: "Vacations", DurationSec: 158, WebpageURL: "https://www.deezer.com/track/123"},
+			{Provider: domain.SourceYouTube, Title: "Vacations - Relax", Artist: "Vacations", DurationSec: 160, WebpageURL: "https://www.youtube.com/watch?v=abc"},
+		}
+		best, ok := PickBestCandidate(cands, target)
+		if !ok || best.Provider != domain.SourceYouTube {
+			t.Fatalf("got (%+v, %v), want YouTube candidate instead of Deezer", best, ok)
+		}
+	})
 }
 
 func TestSearch3_RespectsOffsetsAndZeroCounts(t *testing.T) {

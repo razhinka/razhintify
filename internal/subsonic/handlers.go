@@ -970,32 +970,57 @@ func pickBestCandidate(cands []domain.AudioCandidate, target domain.Track) (doma
 	return PickBestCandidate(cands, target)
 }
 
-// PickBestCandidate selects the best matching AudioCandidate for target using
+// PickBestCandidate selects the best downloadable AudioCandidate for target using
 // keyword penalties (live, cover, remix, etc.), duration proximity, and artist/title matching.
 func PickBestCandidate(cands []domain.AudioCandidate, target domain.Track) (domain.AudioCandidate, bool) {
+	ranked := RankCandidates(cands, target)
+	if len(ranked) == 0 {
+		return domain.AudioCandidate{}, false
+	}
+	return ranked[0], true
+}
+
+// RankCandidates filters out non-downloadable metadata-only candidates (such as Deezer
+// without a direct DownloadURL) and sorts the remaining candidates best-first.
+func RankCandidates(cands []domain.AudioCandidate, target domain.Track) []domain.AudioCandidate {
 	var valid []domain.AudioCandidate
 	for _, c := range cands {
-		if c.WebpageURL != "" || c.DownloadURL != "" {
-			valid = append(valid, c)
+		if c.WebpageURL == "" && c.DownloadURL == "" {
+			continue
 		}
+		if c.Provider == domain.SourceDeezer && strings.TrimSpace(c.DownloadURL) == "" {
+			continue
+		}
+		valid = append(valid, c)
 	}
 	if len(valid) == 0 {
-		return domain.AudioCandidate{}, false
+		return nil
 	}
 
 	targetTokens := tokenizeLowerWords(target.Title)
 	targetTitle := strings.ToLower(strings.TrimSpace(target.Title))
 	targetArtist := strings.ToLower(strings.TrimSpace(target.Artist))
 
-	bestIdx := 0
-	bestScore := scoreCandidate(valid[0], target, targetTokens, targetTitle, targetArtist)
-	for i := 1; i < len(valid); i++ {
-		if score := scoreCandidate(valid[i], target, targetTokens, targetTitle, targetArtist); score > bestScore {
-			bestScore = score
-			bestIdx = i
-		}
+	type scored struct {
+		cand  domain.AudioCandidate
+		score int
 	}
-	return valid[bestIdx], true
+	items := make([]scored, 0, len(valid))
+	for _, c := range valid {
+		items = append(items, scored{
+			cand:  c,
+			score: scoreCandidate(c, target, targetTokens, targetTitle, targetArtist),
+		})
+	}
+	sort.SliceStable(items, func(i, j int) bool {
+		return items[i].score > items[j].score
+	})
+
+	out := make([]domain.AudioCandidate, len(items))
+	for i, it := range items {
+		out[i] = it.cand
+	}
+	return out
 }
 
 func scoreCandidate(

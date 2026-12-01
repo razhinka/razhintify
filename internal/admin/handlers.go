@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -2229,6 +2230,7 @@ func (s *Server) runHydration(ctx context.Context, cancel context.CancelFunc, tr
 		if err != nil {
 			s.hydrate.failed++
 			s.hydrate.lastError = err.Error()
+			log.Printf("[Hydrate] track %s (%s) failed: %v", t.ID, label, err)
 		} else {
 			s.hydrate.succeeded++
 		}
@@ -2245,14 +2247,33 @@ func (s *Server) hydrateSingleTrack(ctx context.Context, t domain.Track) error {
 	if err != nil {
 		return fmt.Errorf("search %q: %w", query, err)
 	}
-	best, ok := subsonic.PickBestCandidate(cands, t)
-	if !ok {
-		return fmt.Errorf("no matching audio candidate for %q", query)
+	ranked := subsonic.RankCandidates(cands, t)
+	if len(ranked) == 0 {
+		return fmt.Errorf("no downloadable audio candidate for %q", query)
 	}
 
-	fetchedPath, fetchedExt, err := s.resolver.FetchOriginal(dlCtx, best, s.cfg.TempDir)
-	if err != nil {
-		return fmt.Errorf("fetch %q: %w", query, err)
+	var (
+		best        domain.AudioCandidate
+		fetchedPath string
+		fetchedExt  domain.FileExt
+		lastFetch   error
+	)
+	for i, cand := range ranked {
+		if i >= 3 {
+			break
+		}
+		p, ext, fErr := s.resolver.FetchOriginal(dlCtx, cand, s.cfg.TempDir)
+		if fErr == nil {
+			best = cand
+			fetchedPath = p
+			fetchedExt = ext
+			lastFetch = nil
+			break
+		}
+		lastFetch = fErr
+	}
+	if lastFetch != nil {
+		return fmt.Errorf("fetch %q: %w", query, lastFetch)
 	}
 
 	ext := domain.NormalizeExt(string(fetchedExt))
