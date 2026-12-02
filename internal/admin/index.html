@@ -33,7 +33,8 @@
     display: flex; flex-wrap: wrap; gap: 8px;
     align-items: center; justify-content: space-between; margin-bottom: 10px;
   }
-  .search-wrap { flex: 1; min-width: 220px; display: flex; gap: 6px; }
+  .search-wrap { flex: 1 1 360px; min-width: 280px; display: flex; flex-wrap: wrap; gap: 6px; }
+  #search-input { flex: 1; min-width: 200px; }
   label.field { display: block; margin-bottom: 10px; }
   label.field span { display: block; font-weight: bold; font-size: 12px; margin-bottom: 3px; }
   input[type="text"], input[type="url"], input[type="number"], input[type="file"], select, textarea {
@@ -208,9 +209,9 @@
                 <th>Title</th>
                 <th>Artist</th>
                 <th>Album</th>
-                <th>#</th>
                 <th>Format</th>
                 <th>Source</th>
+                <th>Added</th>
                 <th>Actions</th>
               </tr>
             </thead>
@@ -547,6 +548,10 @@
           <label class="field"><span>Album</span><input type="text" id="edit-album"></label>
           <label class="field"><span>Track #</span><input type="number" id="edit-track-number" min="0"></label>
         </div>
+        <div class="grid-2" style="gap:10px;">
+          <label class="field"><span>Genre</span><input type="text" id="edit-genre"></label>
+          <label class="field"><span>Year</span><input type="number" id="edit-year" min="0"></label>
+        </div>
         <label class="field"><span>External Cover URL</span><input type="url" id="edit-cover-url" placeholder="https://..."></label>
         <label style="display:flex; align-items:center; gap:6px; margin-bottom:10px; font-weight:bold;">
           <input type="checkbox" id="edit-starred"> ★ Starred (Pinned &amp; Synced)
@@ -571,6 +576,11 @@
         </label>
         <button type="submit" class="btn">Hot-Swap Audio</button>
       </form>
+
+      <hr>
+      <div>
+        <button type="button" id="modal-delete-btn" class="btn btn-danger">Delete Track</button>
+      </div>
     </div>
   </div>
 </div>
@@ -597,6 +607,13 @@
     let i = 0;
     while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
     return (i === 0 ? n : n.toFixed(1)) + " " + units[i];
+  }
+
+  function formatDate(iso) {
+    if (!iso) return "—";
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return String(iso).slice(0, 10) || "—";
+    return d.toISOString().slice(0, 10);
   }
 
   function showToast(msg, kind) {
@@ -692,7 +709,6 @@
       const fmtHtml = (!t.file_ext && (!t.file_size_bytes || t.file_size_bytes === 0))
         ? '<span class="badge">LAZY · 0 B</span>'
         : '<span class="' + fmtClass + '">' + escapeHtml(ext) + '</span> <span class="lcd-cell">' + formatBytes(t.file_size_bytes) + '</span>';
-      const gdriveBadge = t.gdrive_file_id ? '<span class="badge badge-gdrive">GDRIVE</span>' : "";
       return '<tr draggable="true" data-id="' + escapeHtml(t.id) + '">' +
         '<td class="drag-handle" title="Drag to reorder">⋮⋮</td>' +
         '<td><div class="cover-thumb"><img src="' + coverSrc + '" onerror="this.style.display=\'none\'; this.parentNode.textContent=\'♪\';"></div></td>' +
@@ -700,16 +716,12 @@
         '<td><strong>' + escapeHtml(t.title) + '</strong><div class="track-id-sub">' + escapeHtml(t.id) + '</div></td>' +
         '<td>' + escapeHtml(t.artist) + '</td>' +
         '<td>' + escapeHtml(t.album || "—") + '</td>' +
-        '<td class="lcd-cell">' + (t.track_number || "—") + '</td>' +
         '<td>' + fmtHtml + '</td>' +
-        '<td><span class="badge">' + escapeHtml(t.source_type) + '</span>' + gdriveBadge + '</td>' +
+        '<td><span class="badge">' + escapeHtml(t.source_type) + '</span></td>' +
+        '<td class="lcd-cell">' + escapeHtml(formatDate(t.added_at)) + '</td>' +
         '<td><div class="actions">' +
-          '<button type="button" class="btn btn-sm" data-action="move-up" title="Move Up">↑</button>' +
-          '<button type="button" class="btn btn-sm" data-action="move-down" title="Move Down">↓</button>' +
           '<button type="button" class="btn btn-sm" data-action="add-to-pl" title="Add to selected playlist">+ PL</button>' +
           '<button type="button" class="btn btn-sm" data-action="edit">Edit</button>' +
-          '<button type="button" class="btn btn-sm" data-action="hotswap">Hot-Swap</button>' +
-          '<button type="button" class="btn btn-sm btn-danger" data-action="delete">Delete</button>' +
         '</div></td>' +
       '</tr>';
     }).join("");
@@ -811,14 +823,7 @@
     if (!track) return;
 
     const action = btn.dataset.action;
-    if (action === "move-up" || action === "move-down") {
-      const targetIdx = action === "move-up" ? idx - 1 : idx + 1;
-      if (targetIdx < 0 || targetIdx >= tracksCache.length) return;
-      const [moved] = tracksCache.splice(idx, 1);
-      tracksCache.splice(targetIdx, 0, moved);
-      renderTracks();
-      await saveTrackOrder(moved);
-    } else if (action === "star") {
+    if (action === "star") {
       try {
         await api("/api/tracks/" + encodeURIComponent(id), {
           method: "PATCH",
@@ -847,17 +852,8 @@
       } catch (err) {
         showToast(err.message, "error");
       }
-    } else if (action === "edit" || action === "hotswap") {
+    } else if (action === "edit") {
       openEditModal(track);
-    } else if (action === "delete") {
-      if (!confirm('Delete "' + track.title + '" from disk and library?')) return;
-      try {
-        await api("/api/tracks/" + encodeURIComponent(id), {method: "DELETE"});
-        showToast("Track deleted", "ok");
-        await loadTracks();
-      } catch (err) {
-        showToast(err.message, "error");
-      }
     }
   });
 
@@ -867,6 +863,8 @@
     document.getElementById("edit-artist").value = t.artist || "";
     document.getElementById("edit-album").value = t.album || "";
     document.getElementById("edit-track-number").value = t.track_number || 0;
+    document.getElementById("edit-genre").value = t.genre || "";
+    document.getElementById("edit-year").value = t.year || 0;
     document.getElementById("edit-cover-url").value = t.cover_url || "";
     document.getElementById("edit-starred").checked = !!t.is_starred;
     document.getElementById("cover-file-input").value = "";
@@ -876,6 +874,20 @@
 
   document.getElementById("modal-close-btn").addEventListener("click", () => {
     document.getElementById("edit-modal").classList.add("hidden");
+  });
+
+  document.getElementById("modal-delete-btn").addEventListener("click", async () => {
+    const id = document.getElementById("edit-id").value;
+    const title = document.getElementById("edit-title").value || id;
+    if (!confirm('Delete "' + title + '" from disk and library?')) return;
+    try {
+      await api("/api/tracks/" + encodeURIComponent(id), {method: "DELETE"});
+      document.getElementById("edit-modal").classList.add("hidden");
+      showToast("Track deleted", "ok");
+      await loadTracks();
+    } catch (err) {
+      showToast(err.message, "error");
+    }
   });
 
   document.getElementById("form-edit-track").addEventListener("submit", async (e) => {
@@ -890,6 +902,8 @@
           artist: document.getElementById("edit-artist").value,
           album: document.getElementById("edit-album").value,
           track_number: parseInt(document.getElementById("edit-track-number").value || "0", 10),
+          genre: document.getElementById("edit-genre").value,
+          year: parseInt(document.getElementById("edit-year").value || "0", 10),
           cover_url: document.getElementById("edit-cover-url").value,
           is_starred: document.getElementById("edit-starred").checked
         })

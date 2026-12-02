@@ -166,6 +166,8 @@ type ChildSong struct {
 	Title       string `json:"title" xml:"title,attr"`
 	Album       string `json:"album,omitempty" xml:"album,attr,omitempty"`
 	Artist      string `json:"artist,omitempty" xml:"artist,attr,omitempty"`
+	Genre       string `json:"genre,omitempty" xml:"genre,attr,omitempty"`
+	Year        int    `json:"year,omitempty" xml:"year,attr,omitempty"`
 	Track       int    `json:"track,omitempty" xml:"track,attr,omitempty"`
 	CoverArt    string `json:"coverArt,omitempty" xml:"coverArt,attr,omitempty"`
 	Size        int64  `json:"size,omitempty" xml:"size,attr,omitempty"`
@@ -307,6 +309,8 @@ func trackToChildSong(t domain.Track) ChildSong {
 		Title:       title,
 		Album:       album,
 		Artist:      artist,
+		Genre:       t.Genre,
+		Year:        t.Year,
 		Track:       t.TrackNumber,
 		CoverArt:    t.ID,
 		Size:        t.FileSizeBytes,

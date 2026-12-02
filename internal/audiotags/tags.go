@@ -12,6 +12,8 @@ type Tags struct {
 	Title       string
 	Artist      string
 	Album       string
+	Genre       string
+	Year        int
 	TrackNumber int
 	Picture     []byte
 }
@@ -55,11 +57,17 @@ func ExtractFile(path string) (Tags, error) {
 	if tr < 0 {
 		tr = 0
 	}
+	yr := m.Year()
+	if yr < 0 {
+		yr = 0
+	}
 
 	out := Tags{
 		Title:       strings.TrimSpace(m.Title()),
 		Artist:      strings.TrimSpace(m.Artist()),
 		Album:       strings.TrimSpace(m.Album()),
+		Genre:       strings.TrimSpace(m.Genre()),
+		Year:        yr,
 		TrackNumber: tr,
 	}
 

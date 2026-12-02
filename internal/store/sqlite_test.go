@@ -2,7 +2,9 @@ package store_test
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -269,5 +271,89 @@ func TestListUnsyncedTracks_And_EvictCloudBackedLRU(t *testing.T) {
 	}
 	if len(removed) != 1 || removed[0] != "/cache/t2.flac" {
 		t.Fatalf("expected [/cache/t2.flac] evicted, got %+v", removed)
+	}
+}
+
+func TestGenreYearAddedAt_RoundTrip_And_Migration(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "legacy.db")
+
+	// Seed a legacy tracks table without genre and year columns.
+	legacyDB, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("sql.Open: %v", err)
+	}
+	_, err = legacyDB.ExecContext(ctx, `
+CREATE TABLE tracks (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    artist TEXT NOT NULL,
+    album TEXT NOT NULL DEFAULT '',
+    track_number INTEGER NOT NULL DEFAULT 0,
+    duration_sec INTEGER NOT NULL DEFAULT 0,
+    file_ext TEXT NOT NULL,
+    mime_type TEXT NOT NULL,
+    file_size_bytes INTEGER NOT NULL DEFAULT 0,
+    source_type TEXT NOT NULL,
+    source_url TEXT NOT NULL DEFAULT '',
+    cover_url TEXT NOT NULL DEFAULT '',
+    gdrive_file_id TEXT NOT NULL DEFAULT '',
+    gdrive_cover_id TEXT NOT NULL DEFAULT '',
+    is_starred INTEGER NOT NULL DEFAULT 0,
+    added_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+INSERT INTO tracks (
+    id, title, artist, album, track_number, duration_sec,
+    file_ext, mime_type, file_size_bytes, source_type,
+    added_at, updated_at
+) VALUES (
+    'legacy1', 'Old Song', 'Old Artist', 'Old Album', 2, 210,
+    'mp3', 'audio/mpeg', 12345, 'manual',
+    '2025-01-02T03:04:05Z', '2025-01-02T03:04:05Z'
+);`)
+	if err != nil {
+		_ = legacyDB.Close()
+		t.Fatalf("seed legacy schema: %v", err)
+	}
+	_ = legacyDB.Close()
+
+	// Re-open with store.New which runs RunMigrations idempotently.
+	repo, err := store.New(dbPath)
+	if err != nil {
+		t.Fatalf("store.New on legacy db: %v", err)
+	}
+	defer func() { _ = repo.Close() }()
+
+	legacyGot, err := repo.GetTrackByID(ctx, "legacy1")
+	if err != nil {
+		t.Fatalf("GetTrackByID(legacy1): %v", err)
+	}
+	if legacyGot.Genre != "" || legacyGot.Year != 0 {
+		t.Fatalf("expected default Genre='' Year=0 on migrated row, got %+v", legacyGot)
+	}
+	wantLegacyAdded := time.Date(2025, 1, 2, 3, 4, 5, 0, time.UTC)
+	if !legacyGot.AddedAt.Equal(wantLegacyAdded) {
+		t.Fatalf("legacy AddedAt=%v, want %v", legacyGot.AddedAt, wantLegacyAdded)
+	}
+
+	// Verify Genre, Year, and AddedAt round-trip on new upsert.
+	addedAt := time.Date(2026, 5, 6, 7, 8, 9, 0, time.UTC)
+	tr := makeTrack("gy1", "Boards of Canada", "Roygbiv", domain.ExtFLAC, domain.SourceTelegram)
+	tr.Genre = "IDM"
+	tr.Year = 1998
+	tr.AddedAt = addedAt
+	tr.UpdatedAt = addedAt
+
+	if err := repo.UpsertTrack(ctx, tr); err != nil {
+		t.Fatalf("UpsertTrack: %v", err)
+	}
+
+	got, err := repo.GetTrackByID(ctx, "gy1")
+	if err != nil {
+		t.Fatalf("GetTrackByID(gy1): %v", err)
+	}
+	if got.Genre != "IDM" || got.Year != 1998 || !got.AddedAt.Equal(addedAt) {
+		t.Fatalf("round-trip mismatch: genre=%q year=%d addedAt=%v", got.Genre, got.Year, got.AddedAt)
 	}
 }

@@ -177,7 +177,7 @@ func TestExtractFile_NoTags(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ExtractFile(untagged): unexpected error %v", err)
 	}
-	if got.Title != "" || got.Artist != "" || got.Album != "" || got.TrackNumber != 0 || len(got.Picture) != 0 {
+	if got.Title != "" || got.Artist != "" || got.Album != "" || got.Genre != "" || got.Year != 0 || got.TrackNumber != 0 || len(got.Picture) != 0 {
 		t.Fatalf("expected zero Tags for untagged file, got %+v", got)
 	}
 
@@ -190,7 +190,39 @@ func TestExtractFile_NoTags(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ExtractFile(short): unexpected error %v", err)
 	}
-	if gotShort.Title != "" || gotShort.Artist != "" || gotShort.Album != "" || gotShort.TrackNumber != 0 || len(gotShort.Picture) != 0 {
+	if gotShort.Title != "" || gotShort.Artist != "" || gotShort.Album != "" || gotShort.Genre != "" || gotShort.Year != 0 || gotShort.TrackNumber != 0 || len(gotShort.Picture) != 0 {
 		t.Fatalf("expected zero Tags for short file, got %+v", gotShort)
+	}
+}
+
+func TestExtractFile_GenreAndYear(t *testing.T) {
+	var frames bytes.Buffer
+	frames.Write(buildTextFrame("TIT2", "Midnight City"))
+	frames.Write(buildTextFrame("TPE1", "M83"))
+	frames.Write(buildTextFrame("TCON", "  Synthpop  "))
+	frames.Write(buildTextFrame("TYER", "2011"))
+
+	var mp3Data bytes.Buffer
+	mp3Data.WriteString("ID3")
+	mp3Data.Write([]byte{0x03, 0x00, 0x00})
+	sz := encodeSynchsafe(frames.Len())
+	mp3Data.Write(sz[:])
+	mp3Data.Write(frames.Bytes())
+	mp3Data.Write([]byte{0xFF, 0xFB, 0x90, 0x00})
+
+	tmpPath := filepath.Join(t.TempDir(), "genre_year.mp3")
+	if err := os.WriteFile(tmpPath, mp3Data.Bytes(), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	got, err := ExtractFile(tmpPath)
+	if err != nil {
+		t.Fatalf("ExtractFile: %v", err)
+	}
+	if got.Genre != "Synthpop" {
+		t.Fatalf("Genre=%q, want %q", got.Genre, "Synthpop")
+	}
+	if got.Year != 2011 {
+		t.Fatalf("Year=%d, want 2011", got.Year)
 	}
 }

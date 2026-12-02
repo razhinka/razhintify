@@ -323,6 +323,10 @@ func syncUnsyncedTracks(
 		return
 	}
 
+	uploadedTracks := 0
+	uploadedCovers := 0
+	skippedMissing := 0
+
 	for _, t := range tracks {
 		if ctx.Err() != nil {
 			return
@@ -330,7 +334,7 @@ func syncUnsyncedTracks(
 
 		localPath, ok := resolveLocalAudioPath(ctx, repo, audioDir, t)
 		if !ok {
-			log.Printf("[Sync] skip track %s (%s - %s): local audio file missing", t.ID, t.Artist, t.Title)
+			skippedMissing++
 			continue
 		}
 
@@ -339,6 +343,7 @@ func syncUnsyncedTracks(
 			log.Printf("[Sync] upload track audio %s: %v", t.ID, err)
 			continue
 		}
+		uploadedTracks++
 		t.GDriveFileID = fileID
 		if t.FileSizeBytes == 0 && sizeBytes > 0 {
 			t.FileSizeBytes = sizeBytes
@@ -349,6 +354,7 @@ func syncUnsyncedTracks(
 				log.Printf("[Sync] upload cover for track %s: %v", t.ID, err)
 			} else if coverID != "" {
 				t.GDriveCoverID = coverID
+				uploadedCovers++
 			}
 		}
 
@@ -356,6 +362,10 @@ func syncUnsyncedTracks(
 		if err := repo.UpsertTrack(ctx, t); err != nil {
 			log.Printf("[Sync] persist synced track %s: %v", t.ID, err)
 		}
+	}
+
+	if uploadedTracks > 0 || uploadedCovers > 0 {
+		log.Printf("[Sync] uploaded %d tracks, %d covers (skipped %d lazy)", uploadedTracks, uploadedCovers, skippedMissing)
 	}
 }
 

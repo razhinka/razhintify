@@ -12,6 +12,8 @@ CREATE TABLE IF NOT EXISTS tracks (
     title TEXT NOT NULL,
     artist TEXT NOT NULL,
     album TEXT NOT NULL DEFAULT '',
+    genre TEXT NOT NULL DEFAULT '',
+    year INTEGER NOT NULL DEFAULT 0,
     track_number INTEGER NOT NULL DEFAULT 0,
     duration_sec INTEGER NOT NULL DEFAULT 0,
     file_ext TEXT NOT NULL,
@@ -64,5 +66,48 @@ func RunMigrations(ctx context.Context, db *sql.DB) error {
 	if _, err := db.ExecContext(ctx, schemaDDL); err != nil {
 		return fmt.Errorf("store: apply schema: %w", err)
 	}
+
+	cols, err := trackTableColumns(ctx, db)
+	if err != nil {
+		return err
+	}
+	if !cols["genre"] {
+		if _, err := db.ExecContext(ctx, `ALTER TABLE tracks ADD COLUMN genre TEXT NOT NULL DEFAULT '';`); err != nil {
+			return fmt.Errorf("store: add tracks.genre column: %w", err)
+		}
+	}
+	if !cols["year"] {
+		if _, err := db.ExecContext(ctx, `ALTER TABLE tracks ADD COLUMN year INTEGER NOT NULL DEFAULT 0;`); err != nil {
+			return fmt.Errorf("store: add tracks.year column: %w", err)
+		}
+	}
 	return nil
+}
+
+func trackTableColumns(ctx context.Context, db *sql.DB) (map[string]bool, error) {
+	rows, err := db.QueryContext(ctx, `PRAGMA table_info(tracks);`)
+	if err != nil {
+		return nil, fmt.Errorf("store: inspect tracks columns: %w", err)
+	}
+	defer rows.Close()
+
+	cols := make(map[string]bool)
+	for rows.Next() {
+		var (
+			cid        int
+			name       string
+			colType    string
+			notNull    int
+			dfltValue  sql.NullString
+			primaryKey int
+		)
+		if err := rows.Scan(&cid, &name, &colType, &notNull, &dfltValue, &primaryKey); err != nil {
+			return nil, fmt.Errorf("store: scan tracks column info: %w", err)
+		}
+		cols[name] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: iterate tracks column info: %w", err)
+	}
+	return cols, nil
 }

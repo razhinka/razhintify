@@ -787,8 +787,17 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 			if existingTrack.Album != "" {
 				track.Album = existingTrack.Album
 			}
+			if existingTrack.Genre != "" {
+				track.Genre = existingTrack.Genre
+			}
+			if existingTrack.Year != 0 {
+				track.Year = existingTrack.Year
+			}
 			if existingTrack.TrackNumber != 0 {
 				track.TrackNumber = existingTrack.TrackNumber
+			}
+			if track.SourceType == "" {
+				track.SourceType = existingTrack.SourceType
 			}
 			if existingTrack.CoverURL != "" {
 				track.CoverURL = existingTrack.CoverURL

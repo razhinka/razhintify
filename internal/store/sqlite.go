@@ -111,16 +111,18 @@ func (r *SQLiteRepository) UpsertTrack(ctx context.Context, track domain.Track) 
 
 	const q = `
 INSERT INTO tracks (
-    id, title, artist, album, track_number, duration_sec,
+    id, title, artist, album, genre, year, track_number, duration_sec,
     file_ext, mime_type, file_size_bytes,
     source_type, source_url, cover_url,
     gdrive_file_id, gdrive_cover_id, is_starred,
     added_at, updated_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET
     title = excluded.title,
     artist = excluded.artist,
     album = excluded.album,
+    genre = excluded.genre,
+    year = excluded.year,
     track_number = excluded.track_number,
     duration_sec = CASE WHEN excluded.duration_sec > 0 THEN excluded.duration_sec ELSE tracks.duration_sec END,
     file_ext = CASE WHEN excluded.file_ext != '' THEN excluded.file_ext ELSE tracks.file_ext END,
@@ -140,6 +142,8 @@ ON CONFLICT(id) DO UPDATE SET
 		track.Title,
 		track.Artist,
 		track.Album,
+		track.Genre,
+		track.Year,
 		track.TrackNumber,
 		track.DurationSec,
 		string(ext),
@@ -162,7 +166,7 @@ ON CONFLICT(id) DO UPDATE SET
 
 func (r *SQLiteRepository) GetTrackByID(ctx context.Context, trackID string) (*domain.Track, error) {
 	const q = `
-SELECT id, title, artist, album, track_number, duration_sec,
+SELECT id, title, artist, album, genre, year, track_number, duration_sec,
        file_ext, mime_type, file_size_bytes,
        source_type, source_url, cover_url,
        gdrive_file_id, gdrive_cover_id, is_starred,
@@ -183,7 +187,7 @@ WHERE id = ?;
 
 func (r *SQLiteRepository) ListAllTracks(ctx context.Context) ([]domain.Track, error) {
 	const q = `
-SELECT id, title, artist, album, track_number, duration_sec,
+SELECT id, title, artist, album, genre, year, track_number, duration_sec,
        file_ext, mime_type, file_size_bytes,
        source_type, source_url, cover_url,
        gdrive_file_id, gdrive_cover_id, is_starred,
@@ -196,7 +200,7 @@ ORDER BY added_at ASC, id ASC;
 
 func (r *SQLiteRepository) ListUnsyncedStarredTracks(ctx context.Context) ([]domain.Track, error) {
 	const q = `
-SELECT id, title, artist, album, track_number, duration_sec,
+SELECT id, title, artist, album, genre, year, track_number, duration_sec,
        file_ext, mime_type, file_size_bytes,
        source_type, source_url, cover_url,
        gdrive_file_id, gdrive_cover_id, is_starred,
@@ -211,7 +215,7 @@ ORDER BY added_at ASC, id ASC;
 // ListUnsyncedTracks returns all tracks that have not yet been uploaded to Google Drive.
 func (r *SQLiteRepository) ListUnsyncedTracks(ctx context.Context) ([]domain.Track, error) {
 	const q = `
-SELECT id, title, artist, album, track_number, duration_sec,
+SELECT id, title, artist, album, genre, year, track_number, duration_sec,
        file_ext, mime_type, file_size_bytes,
        source_type, source_url, cover_url,
        gdrive_file_id, gdrive_cover_id, is_starred,
@@ -248,6 +252,8 @@ func scanTrack(s rowScanner) (domain.Track, error) {
 		&t.Title,
 		&t.Artist,
 		&t.Album,
+		&t.Genre,
+		&t.Year,
 		&t.TrackNumber,
 		&t.DurationSec,
 		&fileExt,
@@ -318,7 +324,7 @@ func (r *SQLiteRepository) SetTrackStarred(ctx context.Context, trackID string, 
 
 func (r *SQLiteRepository) ListStarredTracks(ctx context.Context) ([]domain.Track, error) {
 	const q = `
-SELECT id, title, artist, album, track_number, duration_sec,
+SELECT id, title, artist, album, genre, year, track_number, duration_sec,
        file_ext, mime_type, file_size_bytes,
        source_type, source_url, cover_url,
        gdrive_file_id, gdrive_cover_id, is_starred,

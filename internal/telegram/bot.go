@@ -308,16 +308,29 @@ func (b *Bot) replaceTrackAudio(
 	}
 
 	if len(tags.Picture) > 0 {
-		b.saveCover(track.ID, tags.Picture, false)
+		b.saveCover(track.ID, tags.Picture, true)
 	}
 
 	now := time.Now().UTC()
 	if dur := audiotags.ProbeDurationSec(ctx, destPath); dur > 0 {
 		track.DurationSec = dur
 	}
+	if tags.Genre != "" {
+		track.Genre = tags.Genre
+	}
+	if tags.Year > 0 {
+		track.Year = tags.Year
+	}
+	if track.Album == "" && tags.Album != "" {
+		track.Album = tags.Album
+	}
+	if track.TrackNumber == 0 && tags.TrackNumber > 0 {
+		track.TrackNumber = tags.TrackNumber
+	}
 	track.FileExt = newExt
 	track.MimeType = newExt.MimeType()
 	track.FileSizeBytes = sizeBytes
+	track.SourceType = domain.SourceTelegram
 	track.GDriveFileID = ""
 	track.UpdatedAt = now
 
@@ -361,12 +374,14 @@ func (b *Bot) addNewTrack(
 		Title:         title,
 		Artist:        artist,
 		Album:         tags.Album,
+		Genre:         tags.Genre,
+		Year:          tags.Year,
 		TrackNumber:   tags.TrackNumber,
 		DurationSec:   audiotags.ProbeDurationSec(ctx, destPath),
 		FileExt:       ext,
 		MimeType:      ext.MimeType(),
 		FileSizeBytes: sizeBytes,
-		SourceType:    domain.SourceManual,
+		SourceType:    domain.SourceTelegram,
 		AddedAt:       now,
 		UpdatedAt:     now,
 	}
@@ -678,11 +693,16 @@ func (b *Bot) saveCover(trackID string, data []byte, overwrite bool) {
 		return
 	}
 	dest := filepath.Join(b.cfg.CoversDir, trackID+".img")
+	coverExts := []string{".img", ".jpg", ".jpeg", ".png", ".webp"}
 	if !overwrite {
-		for _, ext := range []string{".img", ".jpg", ".jpeg", ".png", ".webp"} {
+		for _, ext := range coverExts {
 			if _, err := os.Stat(filepath.Join(b.cfg.CoversDir, trackID+ext)); err == nil {
 				return
 			}
+		}
+	} else {
+		for _, ext := range coverExts {
+			_ = os.Remove(filepath.Join(b.cfg.CoversDir, trackID+ext))
 		}
 	}
 	_ = os.WriteFile(dest, data, 0o644)

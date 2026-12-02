@@ -1,7 +1,9 @@
 package telegram
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -112,7 +114,7 @@ func TestBot_AddNewAndReplaceExistingTrack(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected new track in store: %v", err)
 	}
-	if tr.FileExt != domain.ExtFLAC || tr.FileSizeBytes != int64(len(fileBody)) {
+	if tr.FileExt != domain.ExtFLAC || tr.FileSizeBytes != int64(len(fileBody)) || tr.SourceType != domain.SourceTelegram {
 		t.Fatalf("unexpected track metadata: %+v", tr)
 	}
 	if _, err := os.Stat(filepath.Join(audioDir, trackID+".flac")); err != nil {
@@ -177,6 +179,9 @@ func TestBot_AddNewAndReplaceExistingTrack(t *testing.T) {
 	if !updated.IsStarred {
 		t.Fatalf("expected IsStarred to be preserved")
 	}
+	if updated.SourceType != domain.SourceTelegram {
+		t.Fatalf("expected SourceType=%q, got %q", domain.SourceTelegram, updated.SourceType)
+	}
 	if updated.FileExt != domain.ExtWAV || updated.FileSizeBytes != int64(len(fileBody)) {
 		t.Fatalf("expected .wav replacement metadata, got %+v", updated)
 	}
@@ -189,4 +194,103 @@ func TestBot_AddNewAndReplaceExistingTrack(t *testing.T) {
 	if !strings.Contains(replies[len(replies)-1], "Заменён") {
 		t.Fatalf("expected replace reply, got %q", replies[len(replies)-1])
 	}
+
+	// 4. Cover overwrite: old .jpg cover is removed and replaced by .img when new audio has embedded cover.
+	oldCoverJPG := filepath.Join(coversDir, existingID+".jpg")
+	if err := os.WriteFile(oldCoverJPG, []byte("old-jpg-cover"), 0o644); err != nil {
+		t.Fatalf("write old cover: %v", err)
+	}
+	newPNGCover := []byte{
+		0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+		0x00, 0x00, 0x00, 0x0D, 'I', 'H', 'D', 'R',
+	}
+	filePath = "documents/replacement.mp3"
+	fileBody = buildTestMP3WithCover("Deftones", "Be Quiet and Drive", "Around the Fur", "Shoegaze", "1997", newPNGCover)
+	bot.HandleUpdate(ctx, Update{
+		UpdateID: 4,
+		Message: &Message{
+			From:    &User{ID: 42},
+			Chat:    Chat{ID: 100},
+			Caption: existingID,
+			Document: &Document{
+				FileID:   "f3",
+				FileName: "replacement.mp3",
+				MimeType: "audio/mpeg",
+			},
+		},
+	})
+
+	if _, err := os.Stat(oldCoverJPG); !os.IsNotExist(err) {
+		t.Fatalf("expected old .jpg cover to be removed, stat err=%v", err)
+	}
+	gotCover, err := os.ReadFile(filepath.Join(coversDir, existingID+".img"))
+	if err != nil {
+		t.Fatalf("expected new .img cover on disk: %v", err)
+	}
+	if !bytes.Equal(gotCover, newPNGCover) {
+		t.Fatalf("cover bytes mismatch: got %x, want %x", gotCover, newPNGCover)
+	}
+	replacedWithTags, err := repo.GetTrackByID(ctx, existingID)
+	if err != nil {
+		t.Fatalf("GetTrackByID after mp3 replace: %v", err)
+	}
+	if replacedWithTags.SourceType != domain.SourceTelegram {
+		t.Fatalf("expected SourceType=%q, got %q", domain.SourceTelegram, replacedWithTags.SourceType)
+	}
+	if replacedWithTags.Genre != "Shoegaze" || replacedWithTags.Year != 1997 || replacedWithTags.Album != "Around the Fur" {
+		t.Fatalf("expected tags propagated on replace, got %+v", replacedWithTags)
+	}
+}
+
+func buildTestMP3WithCover(artist, title, album, genre, year string, pngCover []byte) []byte {
+	textFrame := func(id, val string) []byte {
+		body := make([]byte, 1+len(val))
+		body[0] = 0x00
+		copy(body[1:], val)
+		var b bytes.Buffer
+		b.WriteString(id)
+		var sz [4]byte
+		binary.BigEndian.PutUint32(sz[:], uint32(len(body)))
+		b.Write(sz[:])
+		b.Write([]byte{0x00, 0x00})
+		b.Write(body)
+		return b.Bytes()
+	}
+
+	var apicBody bytes.Buffer
+	apicBody.WriteByte(0x00)
+	apicBody.WriteString("image/png")
+	apicBody.WriteByte(0x00)
+	apicBody.WriteByte(0x03)
+	apicBody.WriteByte(0x00)
+	apicBody.Write(pngCover)
+	var apicFrame bytes.Buffer
+	apicFrame.WriteString("APIC")
+	var apicSz [4]byte
+	binary.BigEndian.PutUint32(apicSz[:], uint32(apicBody.Len()))
+	apicFrame.Write(apicSz[:])
+	apicFrame.Write([]byte{0x00, 0x00})
+	apicFrame.Write(apicBody.Bytes())
+
+	var frames bytes.Buffer
+	frames.Write(textFrame("TPE1", artist))
+	frames.Write(textFrame("TIT2", title))
+	frames.Write(textFrame("TALB", album))
+	frames.Write(textFrame("TCON", genre))
+	frames.Write(textFrame("TYER", year))
+	frames.Write(apicFrame.Bytes())
+
+	n := frames.Len()
+	var out bytes.Buffer
+	out.WriteString("ID3")
+	out.Write([]byte{0x03, 0x00, 0x00})
+	out.Write([]byte{
+		byte((n >> 21) & 0x7F),
+		byte((n >> 14) & 0x7F),
+		byte((n >> 7) & 0x7F),
+		byte(n & 0x7F),
+	})
+	out.Write(frames.Bytes())
+	out.Write([]byte{0xFF, 0xFB, 0x90, 0x00})
+	return out.Bytes()
 }

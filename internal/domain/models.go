@@ -17,6 +17,7 @@ type SourceType string
 
 const (
 	SourceManual     SourceType = "manual"
+	SourceTelegram   SourceType = "telegram"
 	SourceYouTube    SourceType = "youtube"
 	SourceHitmos     SourceType = "hitmos"
 	SourceDeezer     SourceType = "deezer"
@@ -107,6 +108,8 @@ type Track struct {
 	Title         string     `json:"title"`
 	Artist        string     `json:"artist"`
 	Album         string     `json:"album,omitempty"`
+	Genre         string     `json:"genre,omitempty"`
+	Year          int        `json:"year,omitempty"`
 	TrackNumber   int        `json:"track_number,omitempty"`
 	DurationSec   int        `json:"duration_sec,omitempty"`
 	FileExt       FileExt    `json:"file_ext"`

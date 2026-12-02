@@ -366,6 +366,8 @@ func (s *Server) handleImportFile(w http.ResponseWriter, r *http.Request) {
 		Title:         title,
 		Artist:        artist,
 		Album:         album,
+		Genre:         tags.Genre,
+		Year:          tags.Year,
 		TrackNumber:   trackNumber,
 		DurationSec:   durationSec,
 		FileExt:       ext,
@@ -540,6 +542,8 @@ func (s *Server) handleImportZip(w http.ResponseWriter, r *http.Request) {
 			Title:         title,
 			Artist:        artist,
 			Album:         album,
+			Genre:         tags.Genre,
+			Year:          tags.Year,
 			TrackNumber:   trackNumber,
 			DurationSec:   durationSec,
 			FileExt:       entry.ext,
@@ -810,6 +814,8 @@ func (s *Server) handleImportFolder(w http.ResponseWriter, r *http.Request) {
 				Title:         title,
 				Artist:        artist,
 				Album:         album,
+				Genre:         tags.Genre,
+				Year:          tags.Year,
 				TrackNumber:   trackNumber,
 				DurationSec:   durationSec,
 				FileExt:       f.ext,
@@ -837,6 +843,8 @@ type patchTrackRequest struct {
 	Title       *string `json:"title"`
 	Artist      *string `json:"artist"`
 	Album       *string `json:"album"`
+	Genre       *string `json:"genre"`
+	Year        *int    `json:"year"`
 	TrackNumber *int    `json:"track_number"`
 	IsStarred   *bool   `json:"is_starred"`
 	CoverURL    *string `json:"cover_url"`
@@ -883,6 +891,16 @@ func (s *Server) handlePatchTrack(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Album != nil {
 		track.Album = strings.TrimSpace(*req.Album)
+	}
+	if req.Genre != nil {
+		track.Genre = strings.TrimSpace(*req.Genre)
+	}
+	if req.Year != nil {
+		if *req.Year < 0 {
+			writeJSONError(w, http.StatusBadRequest, "year must be non-negative")
+			return
+		}
+		track.Year = *req.Year
 	}
 	if req.TrackNumber != nil {
 		if *req.TrackNumber < 0 {
@@ -2516,7 +2534,7 @@ func (s *Server) hydrateSingleTrack(ctx context.Context, t domain.Track) error {
 	t.FileExt = ext
 	t.MimeType = mimeType
 	t.FileSizeBytes = info.Size()
-	if (t.SourceType == "" || t.SourceType == domain.SourceManual) && best.Provider != "" {
+	if best.Provider != "" {
 		t.SourceType = best.Provider
 	}
 	if t.SourceURL == "" {
