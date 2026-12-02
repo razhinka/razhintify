@@ -1793,3 +1793,50 @@ func TestHydratePlaylist_DownloadsUploadsAndEvictsLRU(t *testing.T) {
 		t.Fatalf("expected old audio file %s to be deleted, stat err=%v", oldPath, err)
 	}
 }
+
+func TestPickFolder_ReturnsSelectedAndCancelled(t *testing.T) {
+	srv, _ := newTestServer(t, nil)
+
+	var seenInit string
+	srv.folderPicker = func(ctx context.Context, initialDir string) (string, error) {
+		seenInit = initialDir
+		return `C:\Users\Razhinka\Downloads\Slipknot`, nil
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/api/fs/pick-folder", strings.NewReader(`{"initialDir":"C:\\Users\\Razhinka\\Downloads"}`))
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/fs/pick-folder status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if seenInit != `C:\Users\Razhinka\Downloads` {
+		t.Fatalf("initialDir = %q", seenInit)
+	}
+	var payload struct {
+		Path      string `json:"path"`
+		Cancelled bool   `json:"cancelled"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if payload.Path != `C:\Users\Razhinka\Downloads\Slipknot` || payload.Cancelled {
+		t.Fatalf("unexpected payload: %+v", payload)
+	}
+
+	// Cancel returns empty path and cancelled=true.
+	srv.folderPicker = func(ctx context.Context, initialDir string) (string, error) {
+		return "", nil
+	}
+	req2 := httptest.NewRequest(http.MethodPost, "/api/fs/pick-folder", strings.NewReader(`{}`))
+	rec2 := httptest.NewRecorder()
+	srv.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("POST /api/fs/pick-folder cancel status=%d", rec2.Code)
+	}
+	if err := json.Unmarshal(rec2.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("decode cancel response: %v", err)
+	}
+	if payload.Path != "" || !payload.Cancelled {
+		t.Fatalf("expected cancelled=true empty path, got %+v", payload)
+	}
+}

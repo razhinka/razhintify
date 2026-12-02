@@ -13,9 +13,11 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -675,6 +677,55 @@ func copyFile(src, dst string) error {
 		return err
 	}
 	return out.Close()
+}
+
+type pickFolderRequest struct {
+	InitialDir string `json:"initialDir"`
+}
+
+func (s *Server) handlePickFolder(w http.ResponseWriter, r *http.Request) {
+	var req pickFolderRequest
+	if r.Body != nil {
+		_ = decodeJSON(r, &req)
+	}
+	picker := s.folderPicker
+	if picker == nil {
+		picker = pickLocalFolder
+	}
+	selected, err := picker(r.Context(), strings.TrimSpace(req.InitialDir))
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"path":      selected,
+		"cancelled": selected == "",
+	})
+}
+
+func pickLocalFolder(ctx context.Context, initialDir string) (string, error) {
+	if runtime.GOOS != "windows" {
+		return "", fmt.Errorf("native folder picker is only supported on Windows; paste the folder path manually")
+	}
+	script := `Add-Type -AssemblyName System.Windows.Forms
+$owner = New-Object System.Windows.Forms.Form
+$owner.TopMost = $true
+$dlg = New-Object System.Windows.Forms.FolderBrowserDialog
+$dlg.Description = 'Select music folder to import'
+$dlg.UseDescriptionForTitle = $true
+$dlg.ShowNewFolderButton = $false
+if ($env:RAZHINTIFY_INIT_DIR -and (Test-Path -LiteralPath $env:RAZHINTIFY_INIT_DIR)) { $dlg.SelectedPath = $env:RAZHINTIFY_INIT_DIR }
+if ($dlg.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $dlg.SelectedPath }
+$owner.Dispose()`
+	cmd := exec.CommandContext(ctx, "powershell", "-NoProfile", "-STA", "-Command", script)
+	if initialDir != "" {
+		cmd.Env = append(os.Environ(), "RAZHINTIFY_INIT_DIR="+filepath.Clean(initialDir))
+	}
+	out, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("open folder picker: %w", err)
+	}
+	return strings.TrimSpace(string(out)), nil
 }
 
 func (s *Server) handleImportFolder(w http.ResponseWriter, r *http.Request) {

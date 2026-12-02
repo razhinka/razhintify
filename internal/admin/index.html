@@ -343,7 +343,10 @@
         <form id="form-import-folder">
           <label class="field">
             <span>Folder Path on Disk</span>
-            <input type="text" name="path" required placeholder="C:\Users\Razhinka\Downloads\Slipknot">
+            <div style="display:flex; gap:6px; align-items:center;">
+              <input id="import-folder-path" type="text" name="path" required placeholder="C:\Users\Razhinka\Downloads\Slipknot" style="flex:1;">
+              <button type="button" id="btn-explore-folder" class="btn">Explore</button>
+            </div>
           </label>
           <div class="grid-2" style="gap:10px;">
             <label class="field">
@@ -1006,6 +1009,29 @@
       await loadTracks();
     } catch (err) {
       showToast(err.message, "error");
+    }
+  });
+
+  document.getElementById("btn-explore-folder").addEventListener("click", async () => {
+    const btn = document.getElementById("btn-explore-folder");
+    const input = document.getElementById("import-folder-path");
+    const prevText = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = "Opening...";
+    try {
+      const res = await api("/api/fs/pick-folder", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({ initialDir: input.value.trim() })
+      });
+      if (res && res.path) {
+        input.value = res.path;
+      }
+    } catch (err) {
+      showToast(err.message, "error");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = prevText;
     }
   });
 

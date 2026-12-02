@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"os"
@@ -25,13 +26,14 @@ type Config struct {
 
 // Server serves the Web Library Studio UI and REST API on :4041.
 type Server struct {
-	cfg       Config
-	store     domain.StorageRepository
-	resolver  domain.MediaResolver
-	cloud     domain.CloudSyncProvider
-	mux       *http.ServeMux
-	hydrateMu sync.Mutex
-	hydrate   hydrateState
+	cfg          Config
+	store        domain.StorageRepository
+	resolver     domain.MediaResolver
+	cloud        domain.CloudSyncProvider
+	mux          *http.ServeMux
+	hydrateMu    sync.Mutex
+	hydrate      hydrateState
+	folderPicker func(ctx context.Context, initialDir string) (string, error)
 }
 
 // NewServer creates a new Web Library Studio server and ensures required directories exist.
@@ -62,11 +64,12 @@ func NewServer(cfg Config, store domain.StorageRepository, resolver domain.Media
 	}
 
 	s := &Server{
-		cfg:      cfg,
-		store:    store,
-		resolver: resolver,
-		cloud:    cloud,
-		mux:      http.NewServeMux(),
+		cfg:          cfg,
+		store:        store,
+		resolver:     resolver,
+		cloud:        cloud,
+		mux:          http.NewServeMux(),
+		folderPicker: pickLocalFolder,
 	}
 	s.registerRoutes()
 	return s, nil
@@ -81,6 +84,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/import/file", s.handleImportFile)
 	s.mux.HandleFunc("POST /api/import/zip", s.handleImportZip)
 	s.mux.HandleFunc("POST /api/import/folder", s.handleImportFolder)
+	s.mux.HandleFunc("POST /api/fs/pick-folder", s.handlePickFolder)
 	s.mux.HandleFunc("POST /api/import/spotify", s.handleImportSpotify)
 	s.mux.HandleFunc("PATCH /api/tracks/{id}", s.handlePatchTrack)
 	s.mux.HandleFunc("POST /api/tracks/reorder", s.handleReorderTracks)
