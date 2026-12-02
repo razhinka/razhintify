@@ -610,20 +610,61 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 	// Fast path: check local cache on disk.
 	if cached, err := s.store.GetLocalCache(ctx, canonicalID); err == nil && cached != nil {
 		if info, statErr := os.Stat(cached.LocalPath); statErr == nil && !info.IsDir() && info.Size() > 0 {
+			servePath := cached.LocalPath
+			serveMime := ""
+
+			// Chromium/Feishin cannot decode ALAC inside .m4a; losslessly convert to FLAC once.
+			if strings.EqualFold(filepath.Ext(servePath), ".m4a") && audiotags.IsALAC(ctx, servePath) {
+				if flacPath, _, convErr := s.doSingleFlight("alac::"+canonicalID, func() (string, domain.FileExt, error) {
+					dstPath := strings.TrimSuffix(servePath, filepath.Ext(servePath)) + ".flac"
+					if err := audiotags.ConvertALACToFLAC(context.Background(), servePath, dstPath); err != nil {
+						return "", "", err
+					}
+					st, stErr := os.Stat(dstPath)
+					if stErr != nil {
+						return "", "", stErr
+					}
+					if tr, tErr := s.store.GetTrackByID(context.Background(), canonicalID); tErr == nil {
+						tr.FileExt = domain.ExtFLAC
+						tr.MimeType = domain.ExtFLAC.MimeType()
+						tr.FileSizeBytes = st.Size()
+						tr.UpdatedAt = time.Now().UTC()
+						_ = s.store.UpsertTrack(context.Background(), *tr)
+					}
+					_ = s.store.UpsertLocalCache(context.Background(), domain.LocalCacheEntry{
+						TrackID:        canonicalID,
+						LocalPath:      dstPath,
+						SizeBytes:      st.Size(),
+						LastAccessedAt: time.Now().UTC(),
+						IsPinned:       cached.IsPinned,
+					})
+					_ = os.Remove(servePath)
+					return dstPath, domain.ExtFLAC, nil
+				}); convErr == nil && flacPath != "" {
+					servePath = flacPath
+					serveMime = domain.ExtFLAC.MimeType()
+				} else if convErr != nil {
+					log.Printf("[Stream] ALAC->FLAC convert %s failed: %v", canonicalID, convErr)
+				}
+			}
+
 			_ = s.store.TouchLocalCache(ctx, canonicalID)
 			if t, tErr := s.store.GetTrackByID(ctx, canonicalID); tErr == nil {
 				if t.DurationSec == 0 {
-					if dur := audiotags.ProbeDurationSec(ctx, cached.LocalPath); dur > 0 {
+					if dur := audiotags.ProbeDurationSec(ctx, servePath); dur > 0 {
 						t.DurationSec = dur
 						_ = s.store.UpsertTrack(ctx, *t)
 					}
 				}
-				if t.MimeType != "" {
-					w.Header().Set("Content-Type", t.MimeType)
+				if serveMime == "" {
+					serveMime = t.MimeType
 				}
 			}
+			if serveMime != "" {
+				w.Header().Set("Content-Type", serveMime)
+			}
 			w.Header().Set("Cache-Control", "no-store")
-			http.ServeFile(w, r, cached.LocalPath)
+			http.ServeFile(w, r, servePath)
 			return
 		}
 	}

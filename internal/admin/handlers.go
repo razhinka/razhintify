@@ -846,6 +846,15 @@ func (s *Server) handleImportFolder(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 
+			if f.ext == domain.ExtM4A && audiotags.IsALAC(r.Context(), destPath) {
+				flacPath := filepath.Join(s.cfg.AudioDir, trackID+".flac")
+				if convErr := audiotags.ConvertALACToFLAC(r.Context(), destPath, flacPath); convErr == nil {
+					_ = os.Remove(destPath)
+					destPath = flacPath
+					f.ext = domain.ExtFLAC
+				}
+			}
+
 			st, statErr := os.Stat(destPath)
 			if statErr != nil {
 				writeJSONError(w, http.StatusInternalServerError, statErr.Error())
