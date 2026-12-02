@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/xml"
+	"regexp"
 	"strings"
 	"time"
 
@@ -269,18 +270,120 @@ func formatSubsonicTime(t time.Time) string {
 	return t.UTC().Format(time.RFC3339)
 }
 
+var featSuffixRe = regexp.MustCompile(`(?i)\s*(?:[\(\[]\s*(?:feat\.?|ft\.?|featuring)\b[^\)\]]*[\)\]]|\b(?:feat\.?|ft\.?|featuring)\b.*)$`)
+
+func stripFeatSuffix(artist string) string {
+	cleaned := strings.TrimSpace(featSuffixRe.ReplaceAllString(strings.TrimSpace(artist), ""))
+	if cleaned == "" {
+		return strings.TrimSpace(artist)
+	}
+	return cleaned
+}
+
+// resolveAlbumArtists infers the canonical album/primary artist for each track
+// so featured artists (e.g. "Gorillaz, Neneh Cherry" or "Gorillaz feat. X")
+// group into the same album and primary artist as "Gorillaz" without losing
+// the full track-level artist display string.
+func resolveAlbumArtists(tracks []domain.Track) map[string]string {
+	knownArtists := make(map[string]string, len(tracks))
+	for _, t := range tracks {
+		cleaned := stripFeatSuffix(t.Artist)
+		if cleaned == "" {
+			continue
+		}
+		key := strings.ToLower(cleaned)
+		if _, exists := knownArtists[key]; !exists {
+			knownArtists[key] = cleaned
+		}
+	}
+
+	result := make(map[string]string, len(tracks))
+	unmatched := make([]domain.Track, 0)
+	albumFirstSegCounts := make(map[string]map[string]int)
+	albumFirstSegCanon := make(map[string]map[string]string)
+
+	for _, t := range tracks {
+		cleaned := stripFeatSuffix(t.Artist)
+		if cleaned == "" {
+			result[t.ID] = "Unknown Artist"
+			continue
+		}
+
+		if strings.Contains(cleaned, ", ") {
+			parts := strings.Split(cleaned, ", ")
+			matched := false
+			for i := 1; i < len(parts); i++ {
+				prefix := strings.TrimSpace(strings.Join(parts[:i], ", "))
+				if canon, ok := knownArtists[strings.ToLower(prefix)]; ok {
+					result[t.ID] = canon
+					matched = true
+					break
+				}
+			}
+			if matched {
+				continue
+			}
+
+			albKey := strings.ToLower(strings.TrimSpace(t.Album))
+			if albKey != "" {
+				first := strings.TrimSpace(parts[0])
+				firstKey := strings.ToLower(first)
+				if albumFirstSegCounts[albKey] == nil {
+					albumFirstSegCounts[albKey] = make(map[string]int)
+					albumFirstSegCanon[albKey] = make(map[string]string)
+				}
+				albumFirstSegCounts[albKey][firstKey]++
+				if _, ok := albumFirstSegCanon[albKey][firstKey]; !ok {
+					albumFirstSegCanon[albKey][firstKey] = first
+				}
+			}
+			unmatched = append(unmatched, t)
+			continue
+		}
+
+		result[t.ID] = cleaned
+	}
+
+	for _, t := range unmatched {
+		cleaned := stripFeatSuffix(t.Artist)
+		albKey := strings.ToLower(strings.TrimSpace(t.Album))
+		if albKey != "" {
+			if idx := strings.Index(cleaned, ", "); idx > 0 {
+				firstKey := strings.ToLower(strings.TrimSpace(cleaned[:idx]))
+				if albumFirstSegCounts[albKey][firstKey] >= 2 {
+					result[t.ID] = albumFirstSegCanon[albKey][firstKey]
+					continue
+				}
+			}
+		}
+		result[t.ID] = cleaned
+	}
+	return result
+}
+
 func trackToChildSong(t domain.Track) ChildSong {
+	return trackToChildSongWithAlbumArtist(t, "")
+}
+
+func trackToChildSongWithAlbumArtist(t domain.Track, albumArtist string) ChildSong {
 	artist := strings.TrimSpace(t.Artist)
 	if artist == "" {
 		artist = "Unknown Artist"
+	}
+	albArtist := strings.TrimSpace(albumArtist)
+	if albArtist == "" {
+		albArtist = stripFeatSuffix(artist)
+		if albArtist == "" {
+			albArtist = artist
+		}
 	}
 	title := strings.TrimSpace(t.Title)
 	if title == "" {
 		title = t.ID
 	}
 	album := strings.TrimSpace(t.Album)
-	artistID := makeArtistID(artist)
-	albumID := makeAlbumID(artist, album)
+	artistID := makeArtistID(albArtist)
+	albumID := makeAlbumID(albArtist, album)
 	if albumID == "" {
 		albumID = "alb_singles_" + strings.TrimPrefix(artistID, "art_")
 		if album == "" {

@@ -73,16 +73,18 @@ func buildLibraryViews(tracks []domain.Track) (
 	artistMap := make(map[string]*ArtistID3)
 	artistAlbumSet := make(map[string]map[string]struct{})
 	albumMap := make(map[string]*AlbumWithSongsID3)
+	albumArtists := resolveAlbumArtists(tracks)
 
 	for _, t := range tracks {
-		song := trackToChildSong(t)
+		albArtist := albumArtists[t.ID]
+		song := trackToChildSongWithAlbumArtist(t, albArtist)
 		artID := song.ArtistID
 		albID := song.AlbumID
 
 		if _, ok := artistMap[artID]; !ok {
 			artistMap[artID] = &ArtistID3{
 				ID:       artID,
-				Name:     song.Artist,
+				Name:     albArtist,
 				CoverArt: song.CoverArt,
 			}
 			artistAlbumSet[artID] = make(map[string]struct{})
@@ -97,13 +99,15 @@ func buildLibraryViews(tracks []domain.Track) (
 			alb = &AlbumWithSongsID3{
 				ID:       albID,
 				Name:     song.Album,
-				Artist:   song.Artist,
+				Artist:   albArtist,
 				ArtistID: artID,
 				CoverArt: song.CoverArt,
 				Created:  song.Created,
 				Song:     make([]ChildSong, 0),
 			}
 			albumMap[albID] = alb
+		} else if strings.EqualFold(stripFeatSuffix(t.Artist), albArtist) {
+			alb.CoverArt = song.CoverArt
 		}
 		alb.Song = append(alb.Song, song)
 		alb.SongCount++
@@ -518,10 +522,11 @@ func (s *Server) handleSearch3(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	albumArtists := resolveAlbumArtists(tracks)
 	sStart, sEnd := slicePageRange(len(matchedTracks), songOffset, songCount)
 	songs := make([]ChildSong, 0, sEnd-sStart)
 	for _, t := range matchedTracks[sStart:sEnd] {
-		songs = append(songs, trackToChildSong(t))
+		songs = append(songs, trackToChildSongWithAlbumArtist(t, albumArtists[t.ID]))
 	}
 
 	// Only real library tracks populate artists and albums; external src_ candidates never pollute them.

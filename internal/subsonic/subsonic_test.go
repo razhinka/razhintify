@@ -630,3 +630,55 @@ func TestSearch3_RespectsOffsetsAndZeroCounts(t *testing.T) {
 		t.Fatalf("expected [s2], got %+v", sr2.Song)
 	}
 }
+
+func TestBuildLibraryViews_GroupsFeaturedArtistsIntoSameAlbum(t *testing.T) {
+	now := time.Now().UTC()
+	tracks := []domain.Track{
+		{ID: "g1", Title: "DARE", Artist: "Gorillaz, Shaun Ryder, Roses Gabor", Album: "Demon Days", FileExt: domain.ExtMP3, TrackNumber: 1, AddedAt: now},
+		{ID: "g2", Title: "Feel Good Inc.", Artist: "Gorillaz", Album: "Demon Days", FileExt: domain.ExtMP3, TrackNumber: 2, AddedAt: now},
+		{ID: "g3", Title: "Kids with Guns", Artist: "Gorillaz, Neneh Cherry", Album: "Demon Days", FileExt: domain.ExtMP3, TrackNumber: 3, AddedAt: now},
+		{ID: "g4", Title: "Empire Ants", Artist: "Gorillaz, Little Dragon", Album: "Plastic Beach (Deluxe)", FileExt: domain.ExtMP3, TrackNumber: 1, AddedAt: now},
+		{ID: "t1", Title: "EARFQUAKE", Artist: "Tyler, The Creator", Album: "IGOR", FileExt: domain.ExtMP3, TrackNumber: 1, AddedAt: now},
+		{ID: "t2", Title: "I THINK", Artist: "Tyler, The Creator, Solange", Album: "IGOR", FileExt: domain.ExtMP3, TrackNumber: 2, AddedAt: now},
+		{ID: "m1", Title: "Ode to Viceroy", Artist: "Mac DeMarco", Album: "2", FileExt: domain.ExtMP3, TrackNumber: 1, AddedAt: now},
+		{ID: "o1", Title: "Other Song", Artist: "Other Artist", Album: "2", FileExt: domain.ExtMP3, TrackNumber: 1, AddedAt: now},
+	}
+
+	artists, _, albums := buildLibraryViews(tracks)
+
+	// Expect 4 distinct primary artists: Gorillaz, Mac DeMarco, Other Artist, Tyler, The Creator.
+	if len(artists) != 4 {
+		t.Fatalf("expected 4 artists, got %d: %+v", len(artists), artists)
+	}
+
+	// Expect 5 albums: Demon Days (3 tracks), IGOR (2 tracks), Plastic Beach (Deluxe) (1), 2 (Mac DeMarco), 2 (Other Artist).
+	if len(albums) != 5 {
+		t.Fatalf("expected 5 albums, got %d: %+v", len(albums), albums)
+	}
+
+	var demonDays *AlbumWithSongsID3
+	var igor *AlbumWithSongsID3
+	var plasticDeluxe *AlbumWithSongsID3
+	for i := range albums {
+		switch albums[i].Name {
+		case "Demon Days":
+			demonDays = &albums[i]
+		case "IGOR":
+			igor = &albums[i]
+		case "Plastic Beach (Deluxe)":
+			plasticDeluxe = &albums[i]
+		}
+	}
+	if demonDays == nil || demonDays.Artist != "Gorillaz" || demonDays.SongCount != 3 || demonDays.CoverArt != "g2" {
+		t.Fatalf("unexpected Demon Days album: %+v", demonDays)
+	}
+	if demonDays.Song[0].Artist != "Gorillaz, Shaun Ryder, Roses Gabor" {
+		t.Fatalf("expected full track-level artist preserved, got %q", demonDays.Song[0].Artist)
+	}
+	if igor == nil || igor.Artist != "Tyler, The Creator" || igor.SongCount != 2 {
+		t.Fatalf("unexpected IGOR album: %+v", igor)
+	}
+	if plasticDeluxe == nil || plasticDeluxe.Artist != "Gorillaz" || plasticDeluxe.SongCount != 1 {
+		t.Fatalf("unexpected Plastic Beach (Deluxe) album: %+v", plasticDeluxe)
+	}
+}
