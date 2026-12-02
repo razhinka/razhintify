@@ -617,6 +617,7 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 					w.Header().Set("Content-Type", t.MimeType)
 				}
 			}
+			w.Header().Set("Cache-Control", "no-store")
 			http.ServeFile(w, r, cached.LocalPath)
 			return
 		}
@@ -835,6 +836,7 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 	if mime := ext.MimeType(); mime != "" && mime != "application/octet-stream" {
 		w.Header().Set("Content-Type", mime)
 	}
+	w.Header().Set("Cache-Control", "no-store")
 	http.ServeFile(w, r, localPath)
 }
 
@@ -891,6 +893,7 @@ func (s *Server) handleGetCoverArt(w http.ResponseWriter, r *http.Request) {
 			_ = os.Remove(path)
 			continue
 		}
+		w.Header().Set("Cache-Control", "no-cache")
 		w.Header().Set("Content-Type", http.DetectContentType(data))
 		_, _ = w.Write(data)
 		return
@@ -956,12 +959,16 @@ func (s *Server) handleGetCoverArt(w http.ResponseWriter, r *http.Request) {
 		if query != "" {
 			if cands, searchErr := s.resolver.Search(s.ctx(r), query); searchErr == nil {
 				for _, cand := range cands {
-					if cand.ThumbnailURL == "" {
+					if s.ctx(r).Err() != nil {
+						return
+					}
+					if cand.ThumbnailURL == "" || strings.Contains(cand.ThumbnailURL, "no-cover") {
 						continue
 					}
 					if imgBytes, ok := s.fetchAndCacheCover(s.ctx(r), id, canonicalID, cand.ThumbnailURL); ok {
 						existingTrack.CoverURL = cand.ThumbnailURL
 						_ = s.store.UpsertTrack(s.ctx(r), *existingTrack)
+						w.Header().Set("Cache-Control", "no-cache")
 						w.Header().Set("Content-Type", http.DetectContentType(imgBytes))
 						_, _ = w.Write(imgBytes)
 						return
@@ -981,7 +988,9 @@ func (s *Server) fetchAndCacheCover(ctx context.Context, id, canonicalID, coverU
 	}
 	resp, err := s.httpCli.Do(req)
 	if err != nil {
-		log.Printf("[CoverArt] id=%s url=%s err=%v", id, coverURL, err)
+		if !errors.Is(err, context.Canceled) {
+			log.Printf("[CoverArt] id=%s url=%s err=%v", id, coverURL, err)
+		}
 		return nil, false
 	}
 	ct := strings.ToLower(resp.Header.Get("Content-Type"))
