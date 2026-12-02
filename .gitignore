@@ -5,3 +5,5 @@ music.db
 music.db-shm
 music.db-wal
 cache/
+exporting_spotify/
+.env
