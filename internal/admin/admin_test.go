@@ -1840,3 +1840,66 @@ func TestPickFolder_ReturnsSelectedAndCancelled(t *testing.T) {
 		t.Fatalf("expected cancelled=true empty path, got %+v", payload)
 	}
 }
+
+func TestImportCatalogAlbumAndHydrateByAlbumOrMinTracks(t *testing.T) {
+	srv, repo := newTestServer(t, &mockResolver{
+		searchFn: func(ctx context.Context, query string) ([]domain.AudioCandidate, error) {
+			return []domain.AudioCandidate{{
+				Provider:    domain.SourceYouTube,
+				Title:       query,
+				Artist:      "Tester",
+				DownloadURL: "https://example.com/audio.mp3",
+			}}, nil
+		},
+		fetchFn: func(ctx context.Context, cand domain.AudioCandidate, destDir string) (string, domain.FileExt, error) {
+			p := filepath.Join(destDir, "dl.mp3")
+			if err := os.WriteFile(p, []byte("mp3bytes"), 0o644); err != nil {
+				return "", "", err
+			}
+			return p, domain.ExtMP3, nil
+		},
+	})
+
+	ctx := context.Background()
+	// 1. Import a 2-track album via /api/albums/import-catalog (lazy, no download yet).
+	body := `{
+		"album": "Full Album",
+		"artist": "Main Artist",
+		"year": 2024,
+		"genre": "Hip-Hop",
+		"download": false,
+		"tracks": [
+			{"track_number": 1, "title": "Track One", "artist": "Main Artist", "duration_sec": 120},
+			{"track_number": 2, "title": "Track Two", "artist": "Main Artist, Guest", "duration_sec": 150}
+		]
+	}`
+	req := httptest.NewRequest(http.MethodPost, "/api/albums/import-catalog", strings.NewReader(body))
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("POST /api/albums/import-catalog status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Add a 1-track stub album that should be excluded when min_tracks=2.
+	if err := repo.UpsertTrack(ctx, domain.Track{
+		ID:     "stub1",
+		Title:  "Lonely Track",
+		Artist: "Other",
+		Album:  "Stub Album",
+	}); err != nil {
+		t.Fatalf("UpsertTrack: %v", err)
+	}
+
+	pendingAlbum, err := srv.collectHydrationTracks(ctx, "", "Full Album", 0)
+	if err != nil || len(pendingAlbum) != 2 {
+		t.Fatalf("collectHydrationTracks(album) = %d err=%v, want 2", len(pendingAlbum), err)
+	}
+	if pendingAlbum[0].Year != 2024 || pendingAlbum[0].Genre != "Hip-Hop" {
+		t.Fatalf("expected year=2024 genre=Hip-Hop, got %+v", pendingAlbum[0])
+	}
+
+	pendingMin, err := srv.collectHydrationTracks(ctx, "", "", 2)
+	if err != nil || len(pendingMin) != 2 {
+		t.Fatalf("collectHydrationTracks(min_tracks=2) = %d err=%v, want 2", len(pendingMin), err)
+	}
+}

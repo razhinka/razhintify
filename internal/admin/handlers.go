@@ -27,6 +27,7 @@ import (
 
 	"razhintify/internal/audiotags"
 	"razhintify/internal/domain"
+	"razhintify/internal/resolver"
 	"razhintify/internal/spotify"
 	"razhintify/internal/subsonic"
 )
@@ -1430,6 +1431,262 @@ func (s *Server) handleReorderTracks(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) handleDiscoverAlbums(w http.ResponseWriter, r *http.Request) {
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	if q == "" {
+		writeJSONError(w, http.StatusBadRequest, "q parameter is required")
+		return
+	}
+	results, err := resolver.DiscoverAlbums(r.Context(), nil, q, 12)
+	if err != nil {
+		writeJSONError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"albums": results})
+}
+
+func (s *Server) handleDiscoverAlbumDetails(w http.ResponseWriter, r *http.Request) {
+	provider := strings.TrimSpace(r.PathValue("provider"))
+	id := strings.TrimSpace(r.PathValue("id"))
+	if provider == "" || id == "" {
+		writeJSONError(w, http.StatusBadRequest, "provider and id are required")
+		return
+	}
+	details, err := resolver.FetchAlbumDetails(r.Context(), nil, provider, id)
+	if err != nil {
+		writeJSONError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, details)
+}
+
+type importCatalogAlbumRequest struct {
+	Album    string                `json:"album"`
+	Artist   string                `json:"artist"`
+	Year     int                   `json:"year"`
+	Genre    string                `json:"genre"`
+	CoverURL string                `json:"cover_url"`
+	Download bool                  `json:"download"`
+	Tracks   []resolver.AlbumTrack `json:"tracks"`
+}
+
+func (s *Server) handleImportCatalogAlbum(w http.ResponseWriter, r *http.Request) {
+	var req importCatalogAlbumRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid JSON payload: "+err.Error())
+		return
+	}
+	albumName := strings.TrimSpace(req.Album)
+	defaultArtist := strings.TrimSpace(req.Artist)
+	if albumName == "" || len(req.Tracks) == 0 {
+		writeJSONError(w, http.StatusBadRequest, "album and tracks are required")
+		return
+	}
+
+	coverURL := strings.TrimSpace(req.CoverURL)
+	now := time.Now().UTC()
+	imported := make([]domain.Track, 0, len(req.Tracks))
+	for i, tr := range req.Tracks {
+		title := strings.TrimSpace(tr.Title)
+		if title == "" {
+			continue
+		}
+		artist := strings.TrimSpace(tr.Artist)
+		if artist == "" {
+			artist = defaultArtist
+		}
+		if artist == "" {
+			artist = "Unknown Artist"
+		}
+		pos := tr.TrackNumber
+		if pos <= 0 {
+			pos = i + 1
+		}
+		tid := domain.GenerateTrackID(artist, title)
+		if coverURL != "" && !s.hasCoverFile(tid) {
+			s.fetchAndSaveCoverURL(r.Context(), tid, coverURL)
+		}
+
+		// Preserve existing local audio metadata if track is already cached.
+		existing, err := s.store.GetTrackByID(r.Context(), tid)
+		track := domain.Track{
+			ID:          tid,
+			Title:       title,
+			Artist:      artist,
+			Album:       albumName,
+			Genre:       strings.TrimSpace(req.Genre),
+			Year:        req.Year,
+			TrackNumber: pos,
+			DurationSec: tr.DurationSec,
+			SourceType:  domain.SourceDeezer,
+			AddedAt:     now,
+			UpdatedAt:   now,
+		}
+		if err == nil && existing != nil {
+			track.FileExt = existing.FileExt
+			track.MimeType = existing.MimeType
+			track.FileSizeBytes = existing.FileSizeBytes
+			track.GDriveFileID = existing.GDriveFileID
+			track.IsStarred = existing.IsStarred
+			if existing.SourceType != "" {
+				track.SourceType = existing.SourceType
+			}
+			if existing.DurationSec > 0 {
+				track.DurationSec = existing.DurationSec
+			}
+			if !existing.AddedAt.IsZero() {
+				track.AddedAt = existing.AddedAt
+			}
+		}
+
+		if err := s.store.UpsertTrack(r.Context(), track); err != nil {
+			writeJSONError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		imported = append(imported, track)
+	}
+
+	hydrationStarted := false
+	if req.Download && s.resolver != nil && len(imported) > 0 {
+		s.hydrateMu.Lock()
+		if !s.hydrate.running {
+			pending, pErr := s.collectHydrationTracks(r.Context(), "", albumName, 0)
+			if pErr == nil && len(pending) > 0 {
+				hCtx, cancel := context.WithCancel(context.Background())
+				s.hydrate = hydrateState{
+					running: true,
+					total:   len(pending),
+					cancel:  cancel,
+				}
+				go s.runHydration(hCtx, cancel, pending)
+				hydrationStarted = true
+			}
+		}
+		s.hydrateMu.Unlock()
+	}
+
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"imported":          len(imported),
+		"album":             albumName,
+		"tracks":            imported,
+		"hydration_started": hydrationStarted,
+	})
+}
+
+func (s *Server) handleInspectYouTubeAlbum(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		URL string `json:"url"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid JSON payload: "+err.Error())
+		return
+	}
+	info, err := resolver.InspectYouTubeAlbum(r.Context(), req.URL)
+	if err != nil {
+		writeJSONError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, info)
+}
+
+type importYouTubeAlbumRequest struct {
+	URL      string                    `json:"url"`
+	Album    string                    `json:"album"`
+	Artist   string                    `json:"artist"`
+	Year     int                       `json:"year"`
+	Genre    string                    `json:"genre"`
+	CoverURL string                    `json:"cover_url"`
+	Tracks   []resolver.YouTubeChapter `json:"tracks"`
+}
+
+func (s *Server) handleImportYouTubeAlbum(w http.ResponseWriter, r *http.Request) {
+	var req importYouTubeAlbumRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid JSON payload: "+err.Error())
+		return
+	}
+	rawURL := strings.TrimSpace(req.URL)
+	albumName := strings.TrimSpace(req.Album)
+	artistName := strings.TrimSpace(req.Artist)
+	if rawURL == "" || albumName == "" || len(req.Tracks) == 0 {
+		writeJSONError(w, http.StatusBadRequest, "url, album, and tracks are required")
+		return
+	}
+	if artistName == "" {
+		artistName = "Unknown Artist"
+	}
+
+	splitDir, err := os.MkdirTemp(s.cfg.TempDir, "yt-album-*")
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	defer func() { _ = os.RemoveAll(splitDir) }()
+
+	splitFiles, ext, err := resolver.DownloadAndSplitYouTubeAlbum(r.Context(), rawURL, splitDir, splitDir, req.Tracks)
+	if err != nil {
+		writeJSONError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+
+	coverURL := strings.TrimSpace(req.CoverURL)
+	imported := make([]domain.Track, 0, len(splitFiles))
+	for i, srcPath := range splitFiles {
+		ch := req.Tracks[i]
+		title := strings.TrimSpace(ch.Title)
+		if title == "" {
+			title = fmt.Sprintf("Track %d", i+1)
+		}
+		pos := ch.TrackNumber
+		if pos <= 0 {
+			pos = i + 1
+		}
+		tid := domain.GenerateTrackID(artistName, title)
+		destPath := filepath.Join(s.cfg.AudioDir, tid+"."+string(ext))
+		if err := moveFile(srcPath, destPath); err != nil {
+			writeJSONError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		st, statErr := os.Stat(destPath)
+		if statErr != nil {
+			writeJSONError(w, http.StatusInternalServerError, statErr.Error())
+			return
+		}
+		if coverURL != "" && !s.hasCoverFile(tid) {
+			s.fetchAndSaveCoverURL(r.Context(), tid, coverURL)
+		}
+		dur := ch.DurationSec
+		if dur <= 0 {
+			dur = audiotags.ProbeDurationSec(r.Context(), destPath)
+		}
+		tr, err := s.persistTrackAndCache(r.Context(), domain.Track{
+			ID:            tid,
+			Title:         title,
+			Artist:        artistName,
+			Album:         albumName,
+			Genre:         strings.TrimSpace(req.Genre),
+			Year:          req.Year,
+			TrackNumber:   pos,
+			DurationSec:   dur,
+			FileExt:       ext,
+			MimeType:      ext.MimeType(),
+			FileSizeBytes: st.Size(),
+			SourceType:    domain.SourceYouTube,
+		}, destPath, false)
+		if err != nil {
+			writeJSONError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		imported = append(imported, *tr)
+	}
+
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"imported": len(imported),
+		"album":    albumName,
+		"tracks":   imported,
+	})
+}
+
 type stripTitlePrefixRequest struct {
 	Album  string `json:"album"`
 	Prefix string `json:"prefix"`
@@ -2305,6 +2562,8 @@ func (s *Server) hydrateStatusLocked() hydrateStatusResponse {
 func (s *Server) handleStartHydrate(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		PlaylistID string `json:"playlist_id"`
+		Album      string `json:"album"`
+		MinTracks  int    `json:"min_tracks"`
 	}
 	if r.Body != nil {
 		if err := decodeJSON(r, &req); err != nil && !errors.Is(err, io.EOF) {
@@ -2326,7 +2585,7 @@ func (s *Server) handleStartHydrate(w http.ResponseWriter, r *http.Request) {
 	}
 	s.hydrateMu.Unlock()
 
-	pending, err := s.collectHydrationTracks(r.Context(), strings.TrimSpace(req.PlaylistID))
+	pending, err := s.collectHydrationTracks(r.Context(), strings.TrimSpace(req.PlaylistID), strings.TrimSpace(req.Album), req.MinTracks)
 	if err != nil {
 		if errors.Is(err, errPlaylistNotFound) {
 			writeJSONError(w, http.StatusNotFound, err.Error())
@@ -2381,7 +2640,7 @@ func (s *Server) handleCancelHydrate(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, status)
 }
 
-func (s *Server) collectHydrationTracks(ctx context.Context, playlistID string) ([]domain.Track, error) {
+func (s *Server) collectHydrationTracks(ctx context.Context, playlistID, albumFilter string, minTracks int) ([]domain.Track, error) {
 	var candidates []domain.Track
 	if playlistID != "" {
 		playlists, err := s.store.ListPlaylists(ctx)
@@ -2418,7 +2677,29 @@ func (s *Server) collectHydrationTracks(ctx context.Context, playlistID string) 
 		if err != nil {
 			return nil, err
 		}
-		candidates = all
+		if albumFilter != "" {
+			for _, t := range all {
+				if strings.EqualFold(strings.TrimSpace(t.Album), albumFilter) {
+					candidates = append(candidates, t)
+				}
+			}
+		} else if minTracks > 0 {
+			albumCounts := make(map[string]int)
+			for _, t := range all {
+				key := strings.ToLower(strings.TrimSpace(t.Album))
+				if key != "" {
+					albumCounts[key]++
+				}
+			}
+			for _, t := range all {
+				key := strings.ToLower(strings.TrimSpace(t.Album))
+				if key != "" && albumCounts[key] >= minTracks {
+					candidates = append(candidates, t)
+				}
+			}
+		} else {
+			candidates = all
+		}
 	}
 
 	var pending []domain.Track

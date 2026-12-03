@@ -407,8 +407,35 @@
 
         <fieldset>
           <legend>Detected Albums</legend>
-          <input id="albums-search-input" type="text" placeholder="Filter detected albums...">
+          <div style="display:flex; flex-wrap:wrap; gap:6px; align-items:center; margin-bottom:8px;">
+            <input id="albums-search-input" type="text" placeholder="Filter detected albums..." style="flex:1; min-width:160px; margin-bottom:0;">
+            <button type="button" id="hydrate-full-albums-btn" class="btn btn-sm">Download All Incomplete (&ge;5 tracks)</button>
+          </div>
+          <label style="display:flex; align-items:center; gap:6px; margin-bottom:8px; font-size:12px;">
+            <input type="checkbox" id="albums-only-incomplete"> Show only incomplete albums (&ge;5 tracks with missing audio)
+          </label>
           <div id="albums-list" class="muted">Loading albums...</div>
+        </fieldset>
+      </div>
+
+      <div class="grid-2" style="align-items:start;">
+        <fieldset>
+          <legend>Discover &amp; Import New Album (Deezer / iTunes)</legend>
+          <form id="form-discover-album" style="display:flex; gap:6px; margin-bottom:8px;">
+            <input id="discover-album-query" type="text" required placeholder="e.g. Gorillaz Demon Days or пазнякс большие дети" style="flex:1;">
+            <button type="submit" id="discover-album-btn" class="btn">Search Catalog</button>
+          </form>
+          <div id="discover-album-results" class="muted">Search by artist or album name to inspect tracklist, order, features &amp; cover.</div>
+          <div id="discover-album-preview" class="hidden" style="margin-top:10px; border-top:1px solid var(--border); padding-top:10px;"></div>
+        </fieldset>
+
+        <fieldset>
+          <legend>Import Full Album from YouTube Video (Timestamps)</legend>
+          <form id="form-inspect-yt-album" style="display:flex; gap:6px; margin-bottom:8px;">
+            <input id="yt-album-url" type="url" required placeholder="https://www.youtube.com/watch?v=..." style="flex:1;">
+            <button type="submit" id="yt-inspect-btn" class="btn">Inspect Chapters</button>
+          </form>
+          <div id="yt-album-preview" class="muted">Paste a full-album YouTube video URL; chapters or description timestamps will be split via ffmpeg.</div>
         </fieldset>
       </div>
 
@@ -1163,35 +1190,63 @@
 
   // Albums
   function renderAlbums() {
-    const counts = {};
+    const stats = {};
     tracksCache.forEach(t => {
       const name = t.album || "(No Album)";
-      counts[name] = (counts[name] || 0) + 1;
+      if (!stats[name]) stats[name] = { total: 0, cached: 0 };
+      stats[name].total += 1;
+      if (t.is_cached) stats[name].cached += 1;
     });
     const el = document.getElementById("albums-list");
     const filterEl = document.getElementById("albums-search-input");
+    const onlyIncompleteEl = document.getElementById("albums-only-incomplete");
     const filter = filterEl ? filterEl.value.trim().toLowerCase() : "";
-    const allKeys = Object.keys(counts).sort();
+    const onlyIncomplete = !!(onlyIncompleteEl && onlyIncompleteEl.checked);
+    const allKeys = Object.keys(stats).sort();
     if (allKeys.length === 0) {
       el.innerHTML = '<div class="muted">No albums yet.</div>';
       return;
     }
-    const keys = filter ? allKeys.filter(name => name.toLowerCase().includes(filter)) : allKeys;
+    const keys = allKeys.filter(name => {
+      if (filter && !name.toLowerCase().includes(filter)) return false;
+      if (onlyIncomplete) {
+        const st = stats[name];
+        if (name === "(No Album)" || st.total < 5 || st.cached >= st.total) return false;
+      }
+      return true;
+    });
     if (keys.length === 0) {
       el.innerHTML = '<div class="muted">No matching albums.</div>';
       return;
     }
-    el.innerHTML = keys.map(name =>
-      '<div class="playlist-card">' +
-        '<div><strong>' + escapeHtml(name) + '</strong> <span class="muted">(' + counts[name] + ' tracks)</span></div>' +
-        (name !== "(No Album)" ? '<button type="button" class="btn btn-sm" data-album="' + escapeHtml(name) + '">Select</button>' : '') +
-      '</div>'
-    ).join("");
+    el.innerHTML = keys.map(name => {
+      const st = stats[name];
+      const missing = st.total - st.cached;
+      const badge = missing > 0
+        ? '<span class="muted">(' + st.cached + '/' + st.total + ' downloaded, ' + missing + ' lazy)</span>'
+        : '<span class="muted">(' + st.total + '/' + st.total + ' downloaded)</span>';
+      return '<div class="playlist-card">' +
+        '<div><strong>' + escapeHtml(name) + '</strong> ' + badge + '</div>' +
+        '<div style="display:flex; gap:4px;">' +
+          (name !== "(No Album)" && missing > 0 ? '<button type="button" class="btn btn-sm" data-album-hydrate="' + escapeHtml(name) + '">Download Missing</button>' : '') +
+          (name !== "(No Album)" ? '<button type="button" class="btn btn-sm" data-album="' + escapeHtml(name) + '">Select</button>' : '') +
+        '</div>' +
+      '</div>';
+    }).join("");
   }
 
   document.getElementById("albums-search-input").addEventListener("input", renderAlbums);
+  document.getElementById("albums-only-incomplete").addEventListener("change", renderAlbums);
+  document.getElementById("hydrate-full-albums-btn").addEventListener("click", async () => {
+    await startHydrate({ min_tracks: 5 });
+  });
 
-  document.getElementById("albums-list").addEventListener("click", (e) => {
+  document.getElementById("albums-list").addEventListener("click", async (e) => {
+    const hydrateBtn = e.target.closest("button[data-album-hydrate]");
+    if (hydrateBtn) {
+      await startHydrate({ album: hydrateBtn.dataset.albumHydrate });
+      return;
+    }
     const btn = e.target.closest("button[data-album]");
     if (!btn) return;
     document.getElementById("rename-old-album").value = btn.dataset.album;
@@ -1199,6 +1254,186 @@
     if (stripAlbum) stripAlbum.value = btn.dataset.album;
     const coverAlbum = document.getElementById("album-cover-name");
     if (coverAlbum) coverAlbum.value = btn.dataset.album;
+  });
+
+  // Discover & Import New Album (Deezer / iTunes)
+  let discoveredAlbumPreview = null;
+
+  document.getElementById("form-discover-album").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const q = document.getElementById("discover-album-query").value.trim();
+    const btn = document.getElementById("discover-album-btn");
+    const resultsEl = document.getElementById("discover-album-results");
+    const previewEl = document.getElementById("discover-album-preview");
+    if (!q) return;
+    btn.disabled = true;
+    resultsEl.innerHTML = "Searching Deezer &amp; iTunes...";
+    previewEl.classList.add("hidden");
+    try {
+      const res = await api("/api/albums/discover?q=" + encodeURIComponent(q));
+      const list = res.albums || [];
+      if (list.length === 0) {
+        resultsEl.innerHTML = '<div class="muted">No albums found.</div>';
+        return;
+      }
+      resultsEl.innerHTML = list.map(a =>
+        '<div class="playlist-card" style="gap:8px;">' +
+          '<div style="display:flex; align-items:center; gap:8px; min-width:0;">' +
+            (a.cover_url ? '<img src="' + escapeHtml(a.cover_url) + '" style="width:36px;height:36px;object-fit:cover;border:1px solid var(--border);">' : '') +
+            '<div style="min-width:0;">' +
+              '<strong>' + escapeHtml(a.title) + '</strong> <span class="badge">' + escapeHtml(a.provider.toUpperCase()) + '</span><br>' +
+              '<span class="muted">' + escapeHtml(a.artist) + (a.year ? ' · ' + a.year : '') + (a.track_count ? ' · ' + a.track_count + ' tracks' : '') + '</span>' +
+            '</div>' +
+          '</div>' +
+          '<button type="button" class="btn btn-sm" data-discover-provider="' + escapeHtml(a.provider) + '" data-discover-id="' + escapeHtml(a.external_id) + '">Preview</button>' +
+        '</div>'
+      ).join("");
+    } catch (err) {
+      resultsEl.innerHTML = '<div class="muted">' + escapeHtml(err.message) + '</div>';
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  document.getElementById("discover-album-results").addEventListener("click", async (e) => {
+    const btn = e.target.closest("button[data-discover-id]");
+    if (!btn) return;
+    const previewEl = document.getElementById("discover-album-preview");
+    previewEl.classList.remove("hidden");
+    previewEl.innerHTML = "Loading tracklist...";
+    try {
+      const det = await api("/api/albums/discover/" + encodeURIComponent(btn.dataset.discoverProvider) + "/" + encodeURIComponent(btn.dataset.discoverId));
+      discoveredAlbumPreview = det;
+      const rows = (det.tracks || []).map(tr =>
+        '<tr><td>' + tr.track_number + '</td><td>' + escapeHtml(tr.title) + '</td><td>' + escapeHtml(tr.artist) + '</td><td>' + formatDuration(tr.duration_sec) + '</td></tr>'
+      ).join("");
+      previewEl.innerHTML =
+        '<div style="display:flex; gap:10px; align-items:center; margin-bottom:8px;">' +
+          (det.cover_url ? '<img src="' + escapeHtml(det.cover_url) + '" style="width:56px;height:56px;object-fit:cover;border:1px solid var(--border);">' : '') +
+          '<div><strong>' + escapeHtml(det.title) + '</strong> — ' + escapeHtml(det.artist) + '<br>' +
+          '<span class="muted">' + (det.year || '') + (det.genre ? ' · ' + escapeHtml(det.genre) : '') + ' · ' + (det.tracks || []).length + ' tracks</span></div>' +
+        '</div>' +
+        '<div style="display:flex; gap:6px; margin-bottom:8px;">' +
+          '<button type="button" id="btn-import-catalog-dl" class="btn">Import &amp; Download Album</button>' +
+          '<button type="button" id="btn-import-catalog-lazy" class="btn">Import Lazy (0 MB)</button>' +
+        '</div>' +
+        '<div style="max-height:220px; overflow:auto;"><table><thead><tr><th>#</th><th>Title</th><th>Artist</th><th>Time</th></tr></thead><tbody>' + rows + '</tbody></table></div>';
+    } catch (err) {
+      previewEl.innerHTML = '<div class="muted">' + escapeHtml(err.message) + '</div>';
+    }
+  });
+
+  document.getElementById("discover-album-preview").addEventListener("click", async (e) => {
+    const dlBtn = e.target.closest("#btn-import-catalog-dl");
+    const lazyBtn = e.target.closest("#btn-import-catalog-lazy");
+    if ((!dlBtn && !lazyBtn) || !discoveredAlbumPreview) return;
+    const download = !!dlBtn;
+    const btn = dlBtn || lazyBtn;
+    btn.disabled = true;
+    try {
+      const res = await api("/api/albums/import-catalog", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({
+          album: discoveredAlbumPreview.title,
+          artist: discoveredAlbumPreview.artist,
+          year: discoveredAlbumPreview.year || 0,
+          genre: discoveredAlbumPreview.genre || "",
+          cover_url: discoveredAlbumPreview.cover_url || "",
+          download: download,
+          tracks: discoveredAlbumPreview.tracks || []
+        })
+      });
+      showToast("Imported " + (res.imported || 0) + " tracks into " + discoveredAlbumPreview.title, "ok");
+      await loadTracks();
+      if (res.hydration_started) {
+        await checkHydrateStatus();
+      }
+    } catch (err) {
+      showToast(err.message, "error");
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  // Import Full Album from YouTube Video (Timestamps / Chapters)
+  let ytAlbumInfo = null;
+
+  document.getElementById("form-inspect-yt-album").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const urlVal = document.getElementById("yt-album-url").value.trim();
+    const btn = document.getElementById("yt-inspect-btn");
+    const previewEl = document.getElementById("yt-album-preview");
+    if (!urlVal) return;
+    btn.disabled = true;
+    previewEl.innerHTML = "Inspecting YouTube video chapters via yt-dlp...";
+    try {
+      const info = await api("/api/albums/inspect-youtube", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({ url: urlVal })
+      });
+      ytAlbumInfo = info;
+      const chs = info.chapters || [];
+      if (chs.length === 0) {
+        previewEl.innerHTML = '<div class="muted">No chapters or timestamps found in this video.</div>';
+        return;
+      }
+      const rows = chs.map(ch =>
+        '<tr><td>' + ch.track_number + '</td><td><input type="text" data-yt-ch-title="' + (ch.track_number - 1) + '" value="' + escapeHtml(ch.title) + '"></td><td>' + formatDuration(ch.duration_sec) + '</td></tr>'
+      ).join("");
+      previewEl.innerHTML =
+        '<div class="grid-2" style="gap:8px; margin-bottom:8px;">' +
+          '<label class="field"><span>Album</span><input id="yt-imp-album" type="text" value="' + escapeHtml(info.title) + '"></label>' +
+          '<label class="field"><span>Artist</span><input id="yt-imp-artist" type="text" value="' + escapeHtml(info.uploader) + '"></label>' +
+          '<label class="field"><span>Year</span><input id="yt-imp-year" type="number" placeholder="2024"></label>' +
+          '<label class="field"><span>Genre</span><input id="yt-imp-genre" type="text" placeholder="Optional"></label>' +
+        '</div>' +
+        '<button type="button" id="btn-yt-split-import" class="btn" style="margin-bottom:8px;">Download &amp; Split ' + chs.length + ' Tracks</button>' +
+        '<div style="max-height:220px; overflow:auto;"><table><thead><tr><th>#</th><th>Track Title</th><th>Time</th></tr></thead><tbody>' + rows + '</tbody></table></div>';
+    } catch (err) {
+      previewEl.innerHTML = '<div class="muted">' + escapeHtml(err.message) + '</div>';
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  document.getElementById("yt-album-preview").addEventListener("click", async (e) => {
+    const btn = e.target.closest("#btn-yt-split-import");
+    if (!btn || !ytAlbumInfo) return;
+    const albumVal = document.getElementById("yt-imp-album").value.trim();
+    const artistVal = document.getElementById("yt-imp-artist").value.trim();
+    const yearVal = parseInt(document.getElementById("yt-imp-year").value, 10) || 0;
+    const genreVal = document.getElementById("yt-imp-genre").value.trim();
+    const tracks = (ytAlbumInfo.chapters || []).map((ch, idx) => {
+      const inp = document.querySelector('input[data-yt-ch-title="' + idx + '"]');
+      return Object.assign({}, ch, { title: inp ? inp.value.trim() : ch.title });
+    });
+    btn.disabled = true;
+    const prev = btn.textContent;
+    btn.textContent = "Downloading & Splitting...";
+    try {
+      const res = await api("/api/albums/import-youtube", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({
+          url: ytAlbumInfo.url,
+          album: albumVal,
+          artist: artistVal,
+          year: yearVal,
+          genre: genreVal,
+          cover_url: ytAlbumInfo.thumbnail_url || "",
+          tracks: tracks
+        })
+      });
+      showToast("Split & imported " + (res.imported || 0) + " tracks into " + albumVal, "ok");
+      await loadTracks();
+    } catch (err) {
+      showToast(err.message, "error");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = prev;
+    }
   });
 
   document.getElementById("form-strip-prefix").addEventListener("submit", async (e) => {
@@ -1814,11 +2049,13 @@
     }
   }
 
-  async function startHydrate(playlistID) {
+  async function startHydrate(target) {
     const bar = document.getElementById("hydrate-status-bar");
     const textEl = document.getElementById("hydrate-status-text");
     const allBtn = document.getElementById("hydrate-all-btn");
-    const payload = playlistID ? { playlist_id: playlistID } : {};
+    const payload = typeof target === "string"
+      ? (target ? { playlist_id: target } : {})
+      : (target || {});
     try {
       if (allBtn) allBtn.disabled = true;
       await api("/api/hydrate", {
