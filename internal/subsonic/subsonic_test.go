@@ -688,3 +688,56 @@ func TestBuildLibraryViews_GroupsFeaturedArtistsIntoSameAlbum(t *testing.T) {
 		t.Fatalf("unexpected Plastic Beach (Deluxe) album: %+v", plasticDeluxe)
 	}
 }
+
+func TestStarUnstarAlbum_GetStarred2AndAlbumList2(t *testing.T) {
+	srv, repo := newTestEnv(t, nil)
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	for _, tr := range []domain.Track{
+		{ID: "a1", Title: "Intro", Artist: "Gorillaz", Album: "Demon Days", FileExt: domain.ExtFLAC, AddedAt: now},
+		{ID: "a2", Title: "DARE", Artist: "Gorillaz, Shaun Ryder", Album: "Demon Days", FileExt: domain.ExtFLAC, AddedAt: now},
+		{ID: "b1", Title: "Creep", Artist: "Radiohead", Album: "Pablo Honey", FileExt: domain.ExtFLAC, AddedAt: now},
+	} {
+		if err := repo.UpsertTrack(ctx, tr); err != nil {
+			t.Fatalf("UpsertTrack: %v", err)
+		}
+	}
+
+	listEnv := doSubsonicJSON(t, srv, "/rest/getAlbumList2.view?f=json")
+	var demonID string
+	for _, alb := range listEnv.SubsonicResponse.AlbumList2.Album {
+		if alb.Name == "Demon Days" {
+			demonID = alb.ID
+		}
+	}
+	if demonID == "" {
+		t.Fatal("Demon Days album not found")
+	}
+
+	doSubsonicJSON(t, srv, "/rest/star.view?f=json&albumId="+demonID)
+
+	starred2 := doSubsonicJSON(t, srv, "/rest/getStarred2.view?f=json").SubsonicResponse.Starred2
+	if starred2 == nil || len(starred2.Album) != 1 || starred2.Album[0].ID != demonID || starred2.Album[0].Starred == "" {
+		t.Fatalf("expected 1 starred album in getStarred2, got %+v", starred2)
+	}
+	if len(starred2.Song) != 0 {
+		t.Fatalf("starring an album must not star individual songs, got %d songs", len(starred2.Song))
+	}
+
+	starredList := doSubsonicJSON(t, srv, "/rest/getAlbumList2.view?f=json&type=starred").SubsonicResponse.AlbumList2
+	if starredList == nil || len(starredList.Album) != 1 || starredList.Album[0].ID != demonID {
+		t.Fatalf("expected 1 starred album in getAlbumList2?type=starred, got %+v", starredList)
+	}
+
+	albDetail := doSubsonicJSON(t, srv, "/rest/getAlbum.view?f=json&id="+demonID).SubsonicResponse.Album
+	if albDetail == nil || albDetail.Starred == "" {
+		t.Fatalf("expected Starred timestamp on getAlbum, got %+v", albDetail)
+	}
+
+	doSubsonicJSON(t, srv, "/rest/unstar.view?f=json&albumId="+demonID)
+	starredAfter := doSubsonicJSON(t, srv, "/rest/getStarred2.view?f=json").SubsonicResponse.Starred2
+	if len(starredAfter.Album) != 0 {
+		t.Fatalf("expected 0 starred albums after unstar, got %+v", starredAfter.Album)
+	}
+}

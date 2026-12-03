@@ -55,6 +55,11 @@ CREATE TABLE IF NOT EXISTS play_events (
     occurred_at INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS starred_albums (
+    album_id TEXT PRIMARY KEY,
+    starred_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_tracks_starred ON tracks(is_starred);
 CREATE INDEX IF NOT EXISTS idx_tracks_gdrive ON tracks(gdrive_file_id);
 CREATE INDEX IF NOT EXISTS idx_local_cache_lru ON local_cache(is_pinned, last_accessed_at);

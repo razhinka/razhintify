@@ -138,6 +138,7 @@ type AlbumID3 struct {
 	SongCount int    `json:"songCount" xml:"songCount,attr"`
 	Duration  int    `json:"duration" xml:"duration,attr"`
 	Created   string `json:"created" xml:"created,attr"`
+	Starred   string `json:"starred,omitempty" xml:"starred,attr,omitempty"`
 }
 
 type AlbumWithSongsID3 struct {
@@ -149,6 +150,7 @@ type AlbumWithSongsID3 struct {
 	SongCount int         `json:"songCount" xml:"songCount,attr"`
 	Duration  int         `json:"duration" xml:"duration,attr"`
 	Created   string      `json:"created" xml:"created,attr"`
+	Starred   string      `json:"starred,omitempty" xml:"starred,attr,omitempty"`
 	Song      []ChildSong `json:"song" xml:"song"`
 }
 

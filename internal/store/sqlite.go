@@ -336,6 +336,46 @@ ORDER BY updated_at DESC, id ASC;
 	return r.queryTracks(ctx, q)
 }
 
+func (r *SQLiteRepository) SetAlbumStarred(ctx context.Context, albumID string, starred bool) error {
+	albumID = strings.TrimSpace(albumID)
+	if albumID == "" {
+		return nil
+	}
+	if starred {
+		now := formatTS(time.Now().UTC())
+		if _, err := r.db.ExecContext(ctx,
+			`INSERT INTO starred_albums(album_id, starred_at) VALUES (?, ?)
+			 ON CONFLICT(album_id) DO UPDATE SET starred_at = excluded.starred_at;`,
+			albumID, now,
+		); err != nil {
+			return fmt.Errorf("store: star album %q: %w", albumID, err)
+		}
+		return nil
+	}
+	if _, err := r.db.ExecContext(ctx, `DELETE FROM starred_albums WHERE album_id = ?;`, albumID); err != nil {
+		return fmt.Errorf("store: unstar album %q: %w", albumID, err)
+	}
+	return nil
+}
+
+func (r *SQLiteRepository) ListStarredAlbums(ctx context.Context) (map[string]time.Time, error) {
+	rows, err := r.db.QueryContext(ctx, `SELECT album_id, starred_at FROM starred_albums;`)
+	if err != nil {
+		return nil, fmt.Errorf("store: list starred albums: %w", err)
+	}
+	defer rows.Close()
+
+	out := make(map[string]time.Time)
+	for rows.Next() {
+		var id, rawTS string
+		if err := rows.Scan(&id, &rawTS); err != nil {
+			return nil, fmt.Errorf("store: scan starred album: %w", err)
+		}
+		out[id] = parseTS(rawTS)
+	}
+	return out, rows.Err()
+}
+
 // ── Local Cache (LRU) ────────────────────────────────────────────────────────
 
 func (r *SQLiteRepository) UpsertLocalCache(ctx context.Context, entry domain.LocalCacheEntry) error {

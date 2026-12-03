@@ -3,6 +3,7 @@ package domain
 import (
 	"context"
 	"io"
+	"time"
 )
 
 // StorageRepository defines persistence for the global catalog, device cache, playlists, and play events.
@@ -15,6 +16,8 @@ type StorageRepository interface {
 
 	SetTrackStarred(ctx context.Context, trackID string, starred bool) error
 	ListStarredTracks(ctx context.Context) ([]Track, error)
+	SetAlbumStarred(ctx context.Context, albumID string, starred bool) error
+	ListStarredAlbums(ctx context.Context) (map[string]time.Time, error)
 
 	UpsertLocalCache(ctx context.Context, entry LocalCacheEntry) error
 	TouchLocalCache(ctx context.Context, trackID string) error

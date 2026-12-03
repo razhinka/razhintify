@@ -281,11 +281,17 @@ func (s *Server) handleGetArtist(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	artists, artistAlbums, _ := buildLibraryViews(tracks)
+	starredAlbums, _ := s.store.ListStarredAlbums(s.ctx(r))
 	for _, a := range artists {
 		if a.ID == id {
 			albs := artistAlbums[id]
 			if albs == nil {
 				albs = make([]AlbumID3, 0)
+			}
+			for i := range albs {
+				if ts, ok := starredAlbums[albs[i].ID]; ok {
+					albs[i].Starred = formatSubsonicTime(ts)
+				}
 			}
 			s.writeOK(w, r, SubsonicResponse{
 				Artist: &ArtistWithAlbums{
@@ -314,8 +320,12 @@ func (s *Server) handleGetAlbum(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, _, albums := buildLibraryViews(tracks)
+	starredAlbums, _ := s.store.ListStarredAlbums(s.ctx(r))
 	for _, alb := range albums {
 		if alb.ID == id {
+			if ts, ok := starredAlbums[alb.ID]; ok {
+				alb.Starred = formatSubsonicTime(ts)
+			}
 			s.writeOK(w, r, SubsonicResponse{Album: &alb})
 			return
 		}
@@ -415,12 +425,26 @@ func (s *Server) handleGetAlbumList2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, _, albums := buildLibraryViews(tracks)
+	starredAlbums, _ := s.store.ListStarredAlbums(s.ctx(r))
+	if strings.EqualFold(strings.TrimSpace(r.FormValue("type")), "starred") {
+		filtered := make([]AlbumWithSongsID3, 0, len(starredAlbums))
+		for _, alb := range albums {
+			if _, ok := starredAlbums[alb.ID]; ok {
+				filtered = append(filtered, alb)
+			}
+		}
+		albums = filtered
+	}
 	offset, _ := strconv.Atoi(r.FormValue("offset"))
 	size, _ := strconv.Atoi(r.FormValue("size"))
 	start, end := paginateRange(len(albums), offset, size)
 
 	items := make([]AlbumID3, 0, end-start)
 	for _, alb := range albums[start:end] {
+		starredStr := ""
+		if ts, ok := starredAlbums[alb.ID]; ok {
+			starredStr = formatSubsonicTime(ts)
+		}
 		items = append(items, AlbumID3{
 			ID:        alb.ID,
 			Name:      alb.Name,
@@ -430,6 +454,7 @@ func (s *Server) handleGetAlbumList2(w http.ResponseWriter, r *http.Request) {
 			SongCount: alb.SongCount,
 			Duration:  alb.Duration,
 			Created:   alb.Created,
+			Starred:   starredStr,
 		})
 	}
 	s.writeOK(w, r, SubsonicResponse{AlbumList2: &AlbumList2{Album: items}})
@@ -1245,15 +1270,25 @@ func (s *Server) handleStar(w http.ResponseWriter, r *http.Request, starred bool
 		}
 	}
 
-	if len(albumIDs) > 0 || len(artistIDs) > 0 {
+	for _, rawAlbID := range albumIDs {
+		if albID := strings.TrimSpace(rawAlbID); albID != "" {
+			if err := s.store.SetAlbumStarred(ctx, albID, starred); err != nil {
+				s.writeError(w, r, 0, err.Error())
+				return
+			}
+		}
+	}
+
+	if len(artistIDs) > 0 {
 		tracks, err := s.store.ListAllTracks(ctx)
 		if err != nil {
 			s.writeError(w, r, 0, err.Error())
 			return
 		}
+		albumArtists := resolveAlbumArtists(tracks)
 		for _, t := range tracks {
-			song := trackToChildSong(t)
-			if slices.Contains(albumIDs, song.AlbumID) || slices.Contains(artistIDs, song.ArtistID) {
+			song := trackToChildSongWithAlbumArtist(t, albumArtists[t.ID])
+			if slices.Contains(artistIDs, song.ArtistID) {
 				_ = s.store.SetTrackStarred(ctx, t.ID, starred)
 			}
 		}
@@ -1282,7 +1317,8 @@ func (s *Server) handleGetStarred(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleGetStarred2(w http.ResponseWriter, r *http.Request) {
-	tracks, err := s.store.ListStarredTracks(s.ctx(r))
+	ctx := s.ctx(r)
+	tracks, err := s.store.ListStarredTracks(ctx)
 	if err != nil {
 		s.writeError(w, r, 0, err.Error())
 		return
@@ -1291,10 +1327,33 @@ func (s *Server) handleGetStarred2(w http.ResponseWriter, r *http.Request) {
 	for _, t := range tracks {
 		songs = append(songs, trackToChildSong(t))
 	}
+
+	starredAlbums := make([]AlbumID3, 0)
+	if starredAlbumMap, albErr := s.store.ListStarredAlbums(ctx); albErr == nil && len(starredAlbumMap) > 0 {
+		if allTracks, tErr := s.store.ListAllTracks(ctx); tErr == nil {
+			_, _, albums := buildLibraryViews(allTracks)
+			for _, alb := range albums {
+				if ts, ok := starredAlbumMap[alb.ID]; ok {
+					starredAlbums = append(starredAlbums, AlbumID3{
+						ID:        alb.ID,
+						Name:      alb.Name,
+						Artist:    alb.Artist,
+						ArtistID:  alb.ArtistID,
+						CoverArt:  alb.CoverArt,
+						SongCount: alb.SongCount,
+						Duration:  alb.Duration,
+						Created:   alb.Created,
+						Starred:   formatSubsonicTime(ts),
+					})
+				}
+			}
+		}
+	}
+
 	s.writeOK(w, r, SubsonicResponse{
 		Starred2: &Starred2{
 			Artist: make([]ArtistID3, 0),
-			Album:  make([]AlbumID3, 0),
+			Album:  starredAlbums,
 			Song:   songs,
 		},
 	})
