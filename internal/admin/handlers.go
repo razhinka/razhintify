@@ -579,7 +579,10 @@ type importFolderRequest struct {
 	Move   bool   `json:"move"`
 }
 
-var reReleaseTag = regexp.MustCompile(`\s*[\[\(](?:FLAC|MP3|AAC|ALAC|WEB|CD|VINYL|24BIT|16BIT|320|V0|LOSSLESS)[^\]\)]*[\]\)]\s*$`)
+var reReleaseTag = regexp.MustCompile(`(?i)\s*[\[\(](?:FLAC|MP3|AAC|ALAC|WEB|CD|VINYL|24BIT|16BIT|320|V0|LOSSLESS|RED)[^\]\)]*[\]\)]\s*$`)
+var reLeadingBracketDate = regexp.MustCompile(`^\s*\[(\d{4})(?:[.\-]\d{2}[.\-]\d{2})?\]\s*`)
+var reTrailingYearParen = regexp.MustCompile(`\s*[\(\[](\d{4})[\)\]]\s*$`)
+var reTrailingYearDash = regexp.MustCompile(`\s+-\s+(\d{4})\s*$`)
 
 func cleanFolderAlbumName(name string) string {
 	s := strings.TrimSpace(name)
@@ -591,6 +594,56 @@ func cleanFolderAlbumName(name string) string {
 		s = cleaned
 	}
 	return s
+}
+
+func extractYearAndClean(s string) (string, int) {
+	year := 0
+	s = cleanFolderAlbumName(s)
+	if m := reLeadingBracketDate.FindStringSubmatch(s); len(m) == 2 {
+		if y, err := strconv.Atoi(m[1]); err == nil && y >= 1900 && y <= 2100 {
+			year = y
+		}
+		s = strings.TrimSpace(reLeadingBracketDate.ReplaceAllString(s, ""))
+	}
+	if m := reTrailingYearParen.FindStringSubmatch(s); len(m) == 2 {
+		if y, err := strconv.Atoi(m[1]); err == nil && y >= 1900 && y <= 2100 && year == 0 {
+			year = y
+		}
+		s = strings.TrimSpace(reTrailingYearParen.ReplaceAllString(s, ""))
+	}
+	if m := reTrailingYearDash.FindStringSubmatch(s); len(m) == 2 {
+		if y, err := strconv.Atoi(m[1]); err == nil && y >= 1900 && y <= 2100 && year == 0 {
+			year = y
+		}
+		s = strings.TrimSpace(reTrailingYearDash.ReplaceAllString(s, ""))
+	}
+	return cleanFolderAlbumName(s), year
+}
+
+func parseFolderMetadata(dir, rootPath string) (artist, album string, year int) {
+	cleaned, yr := extractYearAndClean(filepath.Base(dir))
+	year = yr
+	album = cleaned
+
+	if idx := strings.Index(cleaned, " - "); idx > 0 {
+		left := strings.TrimSpace(cleaned[:idx])
+		right := strings.TrimSpace(cleaned[idx+3:])
+		if left != "" && right != "" {
+			artist = left
+			album = right
+		}
+	}
+
+	if artist == "" && filepath.Clean(dir) != filepath.Clean(rootPath) {
+		rootClean, _ := extractYearAndClean(filepath.Base(rootPath))
+		if idx := strings.Index(rootClean, " - "); idx > 0 {
+			rootClean = strings.TrimSpace(rootClean[:idx])
+		}
+		if rootClean != "" {
+			artist = rootClean
+		}
+	}
+	return artist, album, year
 }
 
 func findFolderCover(dir string) []byte {
@@ -811,9 +864,9 @@ func (s *Server) ImportLocalFolder(ctx context.Context, rawPath, artistOverride,
 		})
 
 		folderCover := findFolderCover(dir)
-		defaultAlbum := formAlbum
-		if defaultAlbum == "" {
-			defaultAlbum = cleanFolderAlbumName(filepath.Base(dir))
+		defaultArtist, defaultAlbum, defaultYear := parseFolderMetadata(dir, rootPath)
+		if formAlbum != "" {
+			defaultAlbum = formAlbum
 		}
 
 		for i, f := range files {
@@ -822,6 +875,9 @@ func (s *Server) ImportLocalFolder(ctx context.Context, rawPath, artistOverride,
 			artist := formArtist
 			if artist == "" {
 				artist = tags.Artist
+			}
+			if artist == "" {
+				artist = defaultArtist
 			}
 			if artist == "" {
 				artist = "Unknown Artist"
@@ -885,13 +941,18 @@ func (s *Server) ImportLocalFolder(ctx context.Context, rawPath, artistOverride,
 
 			durationSec := audiotags.ProbeDurationSec(ctx, destPath)
 
+			year := tags.Year
+			if year == 0 {
+				year = defaultYear
+			}
+
 			track, err := s.persistTrackAndCache(ctx, domain.Track{
 				ID:            trackID,
 				Title:         title,
 				Artist:        artist,
 				Album:         album,
 				Genre:         tags.Genre,
-				Year:          tags.Year,
+				Year:          year,
 				TrackNumber:   trackNumber,
 				DurationSec:   durationSec,
 				FileExt:       f.ext,
