@@ -620,6 +620,7 @@
 <script>
 (function() {
   let tracksCache = [];
+  let allTracksCache = [];
   let knownAlbums = new Set();
   let playlistsCache = [];
   let toastTimer = null;
@@ -691,6 +692,7 @@
       const data = await api(url);
       tracksCache = data.tracks || [];
       if (!album && !q) {
+        allTracksCache = tracksCache;
         knownAlbums = new Set();
       }
       tracksCache.forEach(t => {
@@ -1190,12 +1192,13 @@
 
   // Albums
   function renderAlbums() {
+    const sourceTracks = allTracksCache.length > 0 ? allTracksCache : tracksCache;
     const stats = {};
-    tracksCache.forEach(t => {
+    sourceTracks.forEach(t => {
       const name = t.album || "(No Album)";
       if (!stats[name]) stats[name] = { total: 0, cached: 0 };
       stats[name].total += 1;
-      if (t.is_cached) stats[name].cached += 1;
+      if (t.file_ext || (t.file_size_bytes && t.file_size_bytes > 0)) stats[name].cached += 1;
     });
     const el = document.getElementById("albums-list");
     const filterEl = document.getElementById("albums-search-input");
