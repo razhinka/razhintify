@@ -24,9 +24,9 @@ import (
 )
 
 func currentSubsonicUser(r *http.Request) string {
-	username := strings.TrimSpace(r.FormValue("username"))
+	username := r.FormValue("username")
 	if username == "" {
-		username = strings.TrimSpace(r.FormValue("u"))
+		username = r.FormValue("u")
 	}
 	if username == "" {
 		return "razhinka"

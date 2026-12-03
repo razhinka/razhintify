@@ -444,6 +444,12 @@ func TestPlaylists_OwnerMatchesRequestUserAndCustomCover(t *testing.T) {
 	if gotWithCover.Owner != "alice" || gotWithCover.Public {
 		t.Fatalf("expected Owner=alice Public=false, got Owner=%q Public=%v", gotWithCover.Owner, gotWithCover.Public)
 	}
+
+	// Whitespace-only username (e.g. Feishin configured with a space: u=%20) must be preserved so owner matches client username.
+	listSpace := doSubsonicJSON(t, srv, "/rest/getPlaylists.view?f=json&u=%20")
+	if gotSpace := listSpace.SubsonicResponse.Playlists.Playlist[0].Owner; gotSpace != " " {
+		t.Fatalf("expected Owner=%q for u=%%20, got %q", " ", gotSpace)
+	}
 	if gotWithCover.CoverArt != pl.ID {
 		t.Fatalf("expected custom CoverArt=%q, got %q", pl.ID, gotWithCover.CoverArt)
 	}
