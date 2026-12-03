@@ -273,6 +273,7 @@ func formatSubsonicTime(t time.Time) string {
 }
 
 var featSuffixRe = regexp.MustCompile(`(?i)\s*(?:[\(\[]\s*(?:feat\.?|ft\.?|featuring)\b[^\)\]]*[\)\]]|\b(?:feat\.?|ft\.?|featuring)\b.*)$`)
+var artistSepRe = regexp.MustCompile(`\s*,\s+|\s*;\s*|\s*/\s*|\s+&\s+`)
 
 func stripFeatSuffix(artist string) string {
 	cleaned := strings.TrimSpace(featSuffixRe.ReplaceAllString(strings.TrimSpace(artist), ""))
@@ -280,6 +281,22 @@ func stripFeatSuffix(artist string) string {
 		return strings.TrimSpace(artist)
 	}
 	return cleaned
+}
+
+// artistPrefixes returns candidate primary-artist prefixes from shortest to longest
+// (excluding the full string itself) split on ", ", ";", "/", or " & ".
+func artistPrefixes(cleaned string) []string {
+	locs := artistSepRe.FindAllStringIndex(cleaned, -1)
+	if len(locs) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(locs))
+	for _, loc := range locs {
+		if p := strings.TrimSpace(cleaned[:loc[0]]); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 // resolveAlbumArtists infers the canonical album/primary artist for each track
@@ -311,11 +328,9 @@ func resolveAlbumArtists(tracks []domain.Track) map[string]string {
 			continue
 		}
 
-		if strings.Contains(cleaned, ", ") {
-			parts := strings.Split(cleaned, ", ")
+		if prefixes := artistPrefixes(cleaned); len(prefixes) > 0 {
 			matched := false
-			for i := 1; i < len(parts); i++ {
-				prefix := strings.TrimSpace(strings.Join(parts[:i], ", "))
+			for _, prefix := range prefixes {
 				if canon, ok := knownArtists[strings.ToLower(prefix)]; ok {
 					result[t.ID] = canon
 					matched = true
@@ -328,7 +343,7 @@ func resolveAlbumArtists(tracks []domain.Track) map[string]string {
 
 			albKey := strings.ToLower(strings.TrimSpace(t.Album))
 			if albKey != "" {
-				first := strings.TrimSpace(parts[0])
+				first := prefixes[0]
 				firstKey := strings.ToLower(first)
 				if albumFirstSegCounts[albKey] == nil {
 					albumFirstSegCounts[albKey] = make(map[string]int)
@@ -350,8 +365,8 @@ func resolveAlbumArtists(tracks []domain.Track) map[string]string {
 		cleaned := stripFeatSuffix(t.Artist)
 		albKey := strings.ToLower(strings.TrimSpace(t.Album))
 		if albKey != "" {
-			if idx := strings.Index(cleaned, ", "); idx > 0 {
-				firstKey := strings.ToLower(strings.TrimSpace(cleaned[:idx]))
+			if prefixes := artistPrefixes(cleaned); len(prefixes) > 0 {
+				firstKey := strings.ToLower(prefixes[0])
 				if albumFirstSegCounts[albKey][firstKey] >= 2 {
 					result[t.ID] = albumFirstSegCanon[albKey][firstKey]
 					continue
