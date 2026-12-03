@@ -48,6 +48,7 @@ func main() {
 	syncInterval := flag.Duration("sync-interval", 2*time.Minute, "Interval between background Google Drive sync cycles")
 	tgToken := flag.String("tg-token", "", "Telegram Bot API token (or set TELEGRAM_BOT_TOKEN)")
 	tgAllowedUser := flag.Int64("tg-allowed-user", 0, "Optional Telegram user ID allowed to use the bot (or set TELEGRAM_ALLOWED_USER_ID)")
+	watchDownloads := flag.String("watch-downloads", "", "Optional folder to watch for new album downloads (e.g. 'auto' for ~/Downloads or full path)")
 	flag.Parse()
 	loadDotEnv(".env")
 
@@ -165,6 +166,23 @@ func main() {
 		}
 	} else {
 		log.Printf("[Telegram] disabled (set -tg-token or TELEGRAM_BOT_TOKEN to enable)")
+	}
+
+	watchDir := strings.TrimSpace(*watchDownloads)
+	if watchDir == "" {
+		watchDir = strings.TrimSpace(os.Getenv("WATCH_DOWNLOADS_DIR"))
+	}
+	if strings.EqualFold(watchDir, "auto") {
+		if home, hErr := os.UserHomeDir(); hErr == nil {
+			watchDir = filepath.Join(home, "Downloads")
+		}
+	}
+	if watchDir != "" {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			adminSrv.StartDownloadsWatcher(ctx, watchDir, 5*time.Second)
+		}()
 	}
 
 	serveErrCh := make(chan error, 2)

@@ -729,23 +729,42 @@ $owner.Dispose()`
 	return strings.TrimSpace(string(out)), nil
 }
 
+var (
+	errInvalidFolder = errors.New("path must be an existing directory on disk")
+	errNoAudioFiles  = errors.New("no valid audio files found in folder")
+)
+
 func (s *Server) handleImportFolder(w http.ResponseWriter, r *http.Request) {
 	var req importFolderRequest
 	if err := decodeJSON(r, &req); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid JSON payload: "+err.Error())
 		return
 	}
-
-	rootPath := strings.TrimSpace(req.Path)
-	if rootPath == "" {
+	if strings.TrimSpace(req.Path) == "" {
 		writeJSONError(w, http.StatusBadRequest, "path is required")
 		return
 	}
-	rootPath = filepath.Clean(rootPath)
+	imported, err := s.ImportLocalFolder(r.Context(), req.Path, req.Artist, req.Album, req.Move)
+	if err != nil {
+		if errors.Is(err, errInvalidFolder) || errors.Is(err, errNoAudioFiles) {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"imported": len(imported),
+		"tracks":   imported,
+	})
+}
+
+// ImportLocalFolder recursively scans rootPath for supported audio files and imports them.
+func (s *Server) ImportLocalFolder(ctx context.Context, rawPath, artistOverride, albumOverride string, moveFiles bool) ([]domain.Track, error) {
+	rootPath := filepath.Clean(strings.TrimSpace(rawPath))
 	info, err := os.Stat(rootPath)
 	if err != nil || !info.IsDir() {
-		writeJSONError(w, http.StatusBadRequest, "path must be an existing directory on disk")
-		return
+		return nil, errInvalidFolder
 	}
 
 	type folderAudio struct {
@@ -774,17 +793,15 @@ func (s *Server) handleImportFolder(w http.ResponseWriter, r *http.Request) {
 		return nil
 	})
 	if walkErr != nil {
-		writeJSONError(w, http.StatusBadRequest, "failed to scan folder: "+walkErr.Error())
-		return
+		return nil, fmt.Errorf("failed to scan folder: %w", walkErr)
 	}
 	if len(dirs) == 0 {
-		writeJSONError(w, http.StatusBadRequest, "no valid audio files found in folder")
-		return
+		return nil, errNoAudioFiles
 	}
 
 	sort.Strings(dirs)
-	formArtist := strings.TrimSpace(req.Artist)
-	formAlbum := strings.TrimSpace(req.Album)
+	formArtist := strings.TrimSpace(artistOverride)
+	formAlbum := strings.TrimSpace(albumOverride)
 
 	imported := make([]domain.Track, 0)
 	for _, dir := range dirs {
@@ -837,19 +854,18 @@ func (s *Server) handleImportFolder(w http.ResponseWriter, r *http.Request) {
 			destPath := filepath.Join(s.cfg.AudioDir, trackID+"."+string(f.ext))
 
 			var transferErr error
-			if req.Move {
+			if moveFiles {
 				transferErr = moveFile(f.path, destPath)
 			} else {
 				transferErr = copyFile(f.path, destPath)
 			}
 			if transferErr != nil {
-				writeJSONError(w, http.StatusInternalServerError, fmt.Sprintf("failed to import %q: %v", f.path, transferErr))
-				return
+				return nil, fmt.Errorf("failed to import %q: %w", f.path, transferErr)
 			}
 
-			if f.ext == domain.ExtM4A && audiotags.IsALAC(r.Context(), destPath) {
+			if f.ext == domain.ExtM4A && audiotags.IsALAC(ctx, destPath) {
 				flacPath := filepath.Join(s.cfg.AudioDir, trackID+".flac")
-				if convErr := audiotags.ConvertALACToFLAC(r.Context(), destPath, flacPath); convErr == nil {
+				if convErr := audiotags.ConvertALACToFLAC(ctx, destPath, flacPath); convErr == nil {
 					_ = os.Remove(destPath)
 					destPath = flacPath
 					f.ext = domain.ExtFLAC
@@ -858,8 +874,7 @@ func (s *Server) handleImportFolder(w http.ResponseWriter, r *http.Request) {
 
 			st, statErr := os.Stat(destPath)
 			if statErr != nil {
-				writeJSONError(w, http.StatusInternalServerError, statErr.Error())
-				return
+				return nil, statErr
 			}
 
 			if len(tags.Picture) > 0 {
@@ -868,9 +883,9 @@ func (s *Server) handleImportFolder(w http.ResponseWriter, r *http.Request) {
 				s.saveExtractedCover(trackID, folderCover, false)
 			}
 
-			durationSec := audiotags.ProbeDurationSec(r.Context(), destPath)
+			durationSec := audiotags.ProbeDurationSec(ctx, destPath)
 
-			track, err := s.persistTrackAndCache(r.Context(), domain.Track{
+			track, err := s.persistTrackAndCache(ctx, domain.Track{
 				ID:            trackID,
 				Title:         title,
 				Artist:        artist,
@@ -885,17 +900,13 @@ func (s *Server) handleImportFolder(w http.ResponseWriter, r *http.Request) {
 				SourceType:    domain.SourceManual,
 			}, destPath, true)
 			if err != nil {
-				writeJSONError(w, http.StatusInternalServerError, err.Error())
-				return
+				return nil, err
 			}
 			imported = append(imported, *track)
 		}
 	}
 
-	writeJSON(w, http.StatusCreated, map[string]any{
-		"imported": len(imported),
-		"tracks":   imported,
-	})
+	return imported, nil
 }
 
 // ── Track Editing, Cover, Hot-Swap Audio & Deletion ─────────────────────────
