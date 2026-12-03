@@ -205,13 +205,13 @@
               <tr>
                 <th style="width:28px;" title="Drag to reorder"></th>
                 <th>Art</th>
-                <th>★</th>
-                <th>Title</th>
-                <th>Artist</th>
-                <th>Album</th>
-                <th>Format</th>
-                <th>Source</th>
-                <th>Added</th>
+                <th class="sortable-th" data-sort="starred" style="cursor:pointer; user-select:none;">★</th>
+                <th class="sortable-th" data-sort="title" style="cursor:pointer; user-select:none;">Title</th>
+                <th class="sortable-th" data-sort="artist" style="cursor:pointer; user-select:none;">Artist</th>
+                <th class="sortable-th" data-sort="album" style="cursor:pointer; user-select:none;">Album</th>
+                <th class="sortable-th" data-sort="format" style="cursor:pointer; user-select:none;">Format</th>
+                <th class="sortable-th" data-sort="source" style="cursor:pointer; user-select:none;">Source</th>
+                <th class="sortable-th" data-sort="added" style="cursor:pointer; user-select:none;">Added</th>
                 <th>Actions</th>
               </tr>
             </thead>
@@ -621,6 +621,8 @@
 (function() {
   let tracksCache = [];
   let allTracksCache = [];
+  let trackSortKey = "";
+  let trackSortDir = 1; // 1 = asc, -1 = desc
   let knownAlbums = new Set();
   let playlistsCache = [];
   let toastTimer = null;
@@ -720,6 +722,72 @@
     }
   }
 
+  function getSortedTracks(list) {
+    if (!trackSortKey) return list;
+    const arr = list.slice();
+    arr.sort((a, b) => {
+      let cmp = 0;
+      switch (trackSortKey) {
+        case "starred":
+          cmp = (a.is_starred ? 1 : 0) - (b.is_starred ? 1 : 0);
+          break;
+        case "title":
+          cmp = (a.title || "").localeCompare(b.title || "", undefined, { sensitivity: "base" });
+          break;
+        case "artist":
+          cmp = (a.artist || "").localeCompare(b.artist || "", undefined, { sensitivity: "base" });
+          break;
+        case "album":
+          cmp = (a.album || "").localeCompare(b.album || "", undefined, { sensitivity: "base" });
+          break;
+        case "format": {
+          const sa = a.file_size_bytes || 0;
+          const sb = b.file_size_bytes || 0;
+          cmp = (a.file_ext || "").localeCompare(b.file_ext || "", undefined, { sensitivity: "base" });
+          if (cmp === 0) cmp = sa - sb;
+          break;
+        }
+        case "source":
+          cmp = (a.source_type || "").localeCompare(b.source_type || "", undefined, { sensitivity: "base" });
+          break;
+        case "added":
+          cmp = (a.added_at || "").localeCompare(b.added_at || "");
+          break;
+      }
+      if (cmp === 0) {
+        cmp = (a.title || "").localeCompare(b.title || "", undefined, { sensitivity: "base" });
+      }
+      return cmp * trackSortDir;
+    });
+    return arr;
+  }
+
+  function updateSortHeaders() {
+    document.querySelectorAll("th.sortable-th[data-sort]").forEach(th => {
+      const base = th.dataset.baseLabel || th.textContent.replace(/\s*[▲▼]$/, "");
+      th.dataset.baseLabel = base;
+      if (th.dataset.sort === trackSortKey) {
+        th.textContent = base + (trackSortDir === 1 ? " ▲" : " ▼");
+      } else {
+        th.textContent = base;
+      }
+    });
+  }
+
+  document.querySelectorAll("th.sortable-th[data-sort]").forEach(th => {
+    th.addEventListener("click", () => {
+      const key = th.dataset.sort;
+      if (trackSortKey === key) {
+        trackSortDir = -trackSortDir;
+      } else {
+        trackSortKey = key;
+        trackSortDir = (key === "added" || key === "starred" || key === "format") ? -1 : 1;
+      }
+      updateSortHeaders();
+      renderTracks();
+    });
+  });
+
   function renderTracks() {
     const tbody = document.getElementById("tracks-tbody");
     const totalBytes = tracksCache.reduce((acc, t) => acc + (t.file_size_bytes || 0), 0);
@@ -734,7 +802,8 @@
       return;
     }
 
-    tbody.innerHTML = tracksCache.map(t => {
+    const sortedTracks = getSortedTracks(tracksCache);
+    tbody.innerHTML = sortedTracks.map(t => {
       const coverSrc = "/api/tracks/" + encodeURIComponent(t.id) + "/cover?t=" + encodeURIComponent(t.updated_at || "");
       const ext = (t.file_ext || "").toUpperCase();
       const fmtClass = ext === "FLAC" ? "badge badge-flac" : "badge badge-accent";
