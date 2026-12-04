@@ -653,18 +653,20 @@ func TestBuildLibraryViews_GroupsFeaturedArtistsIntoSameAlbum(t *testing.T) {
 		{ID: "s1", Title: "Соло", Artist: "Слава КПСС", Album: "Bootleg, Vol. 2", FileExt: domain.ExtFLAC, TrackNumber: 1, AddedAt: now},
 		{ID: "s2", Title: "Фит 1", Artist: "Джигли, Слава КПСС", Album: "Bootleg, Vol. 2", FileExt: domain.ExtFLAC, TrackNumber: 2, AddedAt: now},
 		{ID: "s3", Title: "Фит 2", Artist: "СД, Слава КПСС", Album: "Bootleg, Vol. 2", FileExt: domain.ExtFLAC, TrackNumber: 3, AddedAt: now},
+		{ID: "d1", Title: "T1", Artist: "SOUNDTEST", AlbumArtist: "Various Artists", Album: "DATAMOSH, Vol. 1", FileExt: domain.ExtMP3, TrackNumber: 1, AddedAt: now},
+		{ID: "d2", Title: "T2", Artist: "Shiro Tanaka", AlbumArtist: "Various Artists", Album: "DATAMOSH, Vol. 1", FileExt: domain.ExtMP3, TrackNumber: 2, AddedAt: now},
 	}
 
 	artists, _, albums := buildLibraryViews(tracks)
 
-	// Expect 6 distinct primary artists: Gorillaz, Mac DeMarco, Other Artist, Tyler, The Creator, конец солнечных дней, Слава КПСС.
-	if len(artists) != 6 {
-		t.Fatalf("expected 6 artists, got %d: %+v", len(artists), artists)
+	// Expect 7 distinct primary artists: Gorillaz, Mac DeMarco, Other Artist, Tyler, The Creator, Various Artists, конец солнечных дней, Слава КПСС.
+	if len(artists) != 7 {
+		t.Fatalf("expected 7 artists, got %d: %+v", len(artists), artists)
 	}
 
-	// Expect 7 albums: Demon Days (3), IGOR (2), Plastic Beach (Deluxe) (1), 2 (Mac DeMarco), 2 (Other Artist), как дела... (2), Bootleg, Vol. 2 (3).
-	if len(albums) != 7 {
-		t.Fatalf("expected 7 albums, got %d: %+v", len(albums), albums)
+	// Expect 8 albums: Demon Days (3), IGOR (2), Plastic Beach (Deluxe) (1), 2 (Mac DeMarco), 2 (Other Artist), как дела... (2), Bootleg, Vol. 2 (3), DATAMOSH, Vol. 1 (2).
+	if len(albums) != 8 {
+		t.Fatalf("expected 8 albums, got %d: %+v", len(albums), albums)
 	}
 
 	var demonDays *AlbumWithSongsID3

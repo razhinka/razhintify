@@ -409,6 +409,10 @@ func resolveAlbumArtists(tracks []domain.Track) map[string]string {
 	albumFirstSegCanon := make(map[string]map[string]string)
 
 	for _, t := range tracks {
+		if aa := strings.TrimSpace(t.AlbumArtist); aa != "" {
+			result[t.ID] = aa
+			continue
+		}
 		cleaned := stripFeatSuffix(t.Artist)
 		if cleaned == "" {
 			result[t.ID] = "Unknown Artist"

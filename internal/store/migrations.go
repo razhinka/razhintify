@@ -11,6 +11,7 @@ CREATE TABLE IF NOT EXISTS tracks (
     id TEXT PRIMARY KEY,
     title TEXT NOT NULL,
     artist TEXT NOT NULL,
+    album_artist TEXT NOT NULL DEFAULT '',
     album TEXT NOT NULL DEFAULT '',
     genre TEXT NOT NULL DEFAULT '',
     year INTEGER NOT NULL DEFAULT 0,
@@ -84,6 +85,11 @@ func RunMigrations(ctx context.Context, db *sql.DB) error {
 	if !cols["year"] {
 		if _, err := db.ExecContext(ctx, `ALTER TABLE tracks ADD COLUMN year INTEGER NOT NULL DEFAULT 0;`); err != nil {
 			return fmt.Errorf("store: add tracks.year column: %w", err)
+		}
+	}
+	if !cols["album_artist"] {
+		if _, err := db.ExecContext(ctx, `ALTER TABLE tracks ADD COLUMN album_artist TEXT NOT NULL DEFAULT '';`); err != nil {
+			return fmt.Errorf("store: add tracks.album_artist column: %w", err)
 		}
 	}
 	return nil
