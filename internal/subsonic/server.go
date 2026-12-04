@@ -149,7 +149,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	endpoint = strings.Trim(endpoint, "/")
 
 	switch endpoint {
-	case "getAlbum", "stream", "download", "star", "unstar", "getCoverArt", "search3":
+	case "getAlbum", "getAlbumList", "getAlbumList2", "getStarred", "getStarred2", "stream", "download", "star", "unstar", "getCoverArt", "search3":
 		log.Printf("[Subsonic] %s %s?%s", r.Method, endpoint, r.URL.RawQuery)
 	}
 
