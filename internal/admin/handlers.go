@@ -661,8 +661,11 @@ func findFolderCover(dir string) []byte {
 			}
 		}
 	}
+	if parent := filepath.Dir(dir); parent != "" && parent != dir {
+		searchDirs = append(searchDirs, parent)
+	}
 
-	preferred := []string{"cover", "folder", "front", "album"}
+	preferred := []string{"cover", "folder", "front", "album", "album_art", "art", "artwork"}
 	var preferredPaths []string
 	var fallbackPaths []string
 

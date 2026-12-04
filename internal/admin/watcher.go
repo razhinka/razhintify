@@ -121,12 +121,35 @@ func inspectFolderSnapshot(root string) folderSnapshot {
 			}
 		}
 		if _, ok := validateAudioExt(d.Name()); ok {
-			snap.audioCount++
 			if info, statErr := d.Info(); statErr == nil {
+				if info.Size() == 0 || hasZeroHeader(p) {
+					snap.hasPartial = true
+					return nil
+				}
+				snap.audioCount++
 				snap.totalBytes += info.Size()
 			}
 		}
 		return nil
 	})
 	return snap
+}
+
+func hasZeroHeader(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return true
+	}
+	defer f.Close()
+	var buf [16]byte
+	n, err := f.Read(buf[:])
+	if err != nil || n == 0 {
+		return true
+	}
+	for i := 0; i < n; i++ {
+		if buf[i] != 0 {
+			return false
+		}
+	}
+	return true
 }
