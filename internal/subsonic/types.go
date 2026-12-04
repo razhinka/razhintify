@@ -299,10 +299,22 @@ func artistPrefixes(cleaned string) []string {
 	return out
 }
 
+// allArtistTokens splits cleaned artist string on ", ", ";", "/", or " & ".
+func allArtistTokens(cleaned string) []string {
+	parts := artistSepRe.Split(cleaned, -1)
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if t := strings.TrimSpace(p); t != "" {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
 // resolveAlbumArtists infers the canonical album/primary artist for each track
-// so featured artists (e.g. "Gorillaz, Neneh Cherry" or "Gorillaz feat. X")
-// group into the same album and primary artist as "Gorillaz" without losing
-// the full track-level artist display string.
+// so featured artists (e.g. "Gorillaz, Neneh Cherry", "Gorillaz feat. X",
+// or "Джигли, Слава КПСС" in a Слава КПСС album) group into the same album
+// without losing the full track-level artist display string.
 func resolveAlbumArtists(tracks []domain.Track) map[string]string {
 	knownArtists := make(map[string]string, len(tracks))
 	for _, t := range tracks {
@@ -316,6 +328,81 @@ func resolveAlbumArtists(tracks []domain.Track) map[string]string {
 		}
 	}
 
+	// Count solo and total appearances per artist within each album so tracks where a
+	// guest appears first (e.g. "Джигли, Слава КПСС") still attach to the album owner.
+	type albumStats struct {
+		total      int
+		soloCounts map[string]int
+		tokCounts  map[string]int
+		canon      map[string]string
+	}
+	byAlbum := make(map[string]*albumStats)
+	for _, t := range tracks {
+		albKey := strings.ToLower(strings.TrimSpace(t.Album))
+		if albKey == "" {
+			continue
+		}
+		st := byAlbum[albKey]
+		if st == nil {
+			st = &albumStats{
+				soloCounts: make(map[string]int),
+				tokCounts:  make(map[string]int),
+				canon:      make(map[string]string),
+			}
+			byAlbum[albKey] = st
+		}
+		st.total++
+		cleaned := stripFeatSuffix(t.Artist)
+		if cleaned == "" {
+			continue
+		}
+		toks := allArtistTokens(cleaned)
+		if len(toks) == 1 {
+			k := strings.ToLower(toks[0])
+			st.soloCounts[k]++
+			if _, ok := st.canon[k]; !ok {
+				st.canon[k] = toks[0]
+			}
+		}
+		seenTok := make(map[string]struct{}, len(toks))
+		for _, tok := range toks {
+			k := strings.ToLower(tok)
+			if _, dup := seenTok[k]; dup {
+				continue
+			}
+			seenTok[k] = struct{}{}
+			st.tokCounts[k]++
+			if _, ok := st.canon[k]; !ok {
+				st.canon[k] = tok
+			}
+		}
+	}
+
+	dominantAlbumArtist := make(map[string]string, len(byAlbum))
+	for albKey, st := range byAlbum {
+		if st.total < 2 {
+			continue
+		}
+		bestKey := ""
+		bestScore := 0
+		for k, cnt := range st.tokCounts {
+			if cnt*2 <= st.total {
+				continue // must appear in strictly more than half of the album's tracks
+			}
+			if _, known := knownArtists[k]; !known {
+				continue // avoid splitting artists like "Tyler, The Creator" when "Tyler" is not a known artist
+			}
+			score := cnt*1000 + st.soloCounts[k]
+			if score > bestScore {
+				bestScore = score
+				bestKey = k
+			}
+		}
+		if bestKey != "" {
+			dominantAlbumArtist[albKey] = st.canon[bestKey]
+		}
+	}
+
 	result := make(map[string]string, len(tracks))
 	unmatched := make([]domain.Track, 0)
 	albumFirstSegCounts := make(map[string]map[string]int)
@@ -326,6 +413,20 @@ func resolveAlbumArtists(tracks []domain.Track) map[string]string {
 		if cleaned == "" {
 			result[t.ID] = "Unknown Artist"
 			continue
+		}
+
+		albKey := strings.ToLower(strings.TrimSpace(t.Album))
+		if dom, ok := dominantAlbumArtist[albKey]; ok {
+			domKey := strings.ToLower(dom)
+			for _, tok := range allArtistTokens(cleaned) {
+				if strings.ToLower(tok) == domKey {
+					result[t.ID] = dom
+					break
+				}
+			}
+			if result[t.ID] != "" {
+				continue
+			}
 		}
 
 		if prefixes := artistPrefixes(cleaned); len(prefixes) > 0 {
