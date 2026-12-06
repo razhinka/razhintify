@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -38,13 +39,15 @@ var coverHTTPClient = &http.Client{Timeout: coverFetchTimeout}
 
 func main() {
 	gdriveAuth := flag.Bool("gdrive-auth", false, "Run interactive Google Drive OAuth2 authorization and exit")
+	gdriveSync := flag.Bool("gdrive-sync", false, "Enable background Google Drive sync (disabled by default; local-only mode)")
+	gdrivePullAll := flag.Bool("gdrive-pull-all", false, "Download all Google Drive-backed tracks and covers to local disk and exit")
 	dbPath := flag.String("db", "music.db", "Path to SQLite database file")
 	subsonicAddr := flag.String("subsonic-addr", ":4040", "Listen address for Subsonic API server")
 	adminAddr := flag.String("admin-addr", ":4041", "Listen address for Web Library Studio server")
 	credentialsPath := flag.String("credentials", "credentials.json", "Path to Google OAuth2 credentials JSON")
 	tokenPath := flag.String("token", "gdrive_token.json", "Path to Google OAuth2 token JSON")
 	cacheDir := flag.String("cache-dir", "cache", "Base directory for audio, cover, and temp caches")
-	maxCacheMB := flag.Int64("max-cache-mb", 4096, "Maximum unpinned local cache size in MiB (<= 0 disables eviction)")
+	maxCacheMB := flag.Int64("max-cache-mb", 0, "Maximum unpinned local cache size in MiB (<= 0 disables eviction)")
 	syncInterval := flag.Duration("sync-interval", 2*time.Minute, "Interval between background Google Drive sync cycles")
 	tgToken := flag.String("tg-token", "", "Telegram Bot API token (or set TELEGRAM_BOT_TOKEN)")
 	tgAllowedUser := flag.Int64("tg-allowed-user", 0, "Optional Telegram user ID allowed to use the bot (or set TELEGRAM_ALLOWED_USER_ID)")
@@ -77,7 +80,28 @@ func main() {
 		}
 	}()
 
-	cloud := initCloudSync(ctx, *credentialsPath, *tokenPath)
+	audioDir := filepath.Join(*cacheDir, "audio")
+	coversDir := filepath.Join(*cacheDir, "covers")
+	tempDir := filepath.Join(*cacheDir, "tmp")
+	maxCacheBytes := *maxCacheMB * 1024 * 1024
+
+	if *gdrivePullAll {
+		pullCloud := initCloudSync(ctx, *credentialsPath, *tokenPath)
+		if pullCloud == nil {
+			log.Fatalf("[Pull] Google Drive client unavailable (check credentials.json / gdrive_token.json)")
+		}
+		if err := pullAllFromGDrive(ctx, repo, pullCloud, audioDir, coversDir); err != nil {
+			log.Fatalf("[Pull] failed: %v", err)
+		}
+		return
+	}
+
+	var cloud domain.CloudSyncProvider
+	if *gdriveSync || strings.EqualFold(strings.TrimSpace(os.Getenv("GDRIVE_SYNC")), "true") {
+		cloud = initCloudSync(ctx, *credentialsPath, *tokenPath)
+	} else {
+		log.Printf("[Sync] Google Drive sync disabled (local-only mode)")
+	}
 
 	res := resolver.NewAggregator(
 		resolver.NewYouTubeProvider(),
@@ -85,11 +109,6 @@ func main() {
 		resolver.NewHitmosProvider("", nil),
 		resolver.NewDeezerProvider(nil),
 	)
-
-	audioDir := filepath.Join(*cacheDir, "audio")
-	coversDir := filepath.Join(*cacheDir, "covers")
-	tempDir := filepath.Join(*cacheDir, "tmp")
-	maxCacheBytes := *maxCacheMB * 1024 * 1024
 
 	subsonicSrv, err := subsonic.NewServer(subsonic.Config{
 		AudioDir:  audioDir,
@@ -129,11 +148,13 @@ func main() {
 		backfillMissingDurations(ctx, repo, audioDir)
 	}()
 
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		runSyncWorker(ctx, repo, cloud, audioDir, coversDir, maxCacheBytes, *syncInterval)
-	}()
+	if cloud != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			runSyncWorker(ctx, repo, cloud, audioDir, coversDir, maxCacheBytes, *syncInterval)
+		}()
+	}
 
 	resolvedTGToken := strings.TrimSpace(*tgToken)
 	if resolvedTGToken == "" {
@@ -250,6 +271,172 @@ func initCloudSync(ctx context.Context, credentialsPath, tokenPath string) domai
 
 	log.Printf("[Sync] Google Drive sync enabled")
 	return client
+}
+
+func pullAllFromGDrive(ctx context.Context, repo domain.StorageRepository, cloud domain.CloudSyncProvider, audioDir, coversDir string) error {
+	if err := os.MkdirAll(audioDir, 0o755); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(coversDir, 0o755); err != nil {
+		return err
+	}
+	tracks, err := repo.ListAllTracks(ctx)
+	if err != nil {
+		return err
+	}
+
+	var audioQueue []domain.Track
+	var coverQueue []domain.Track
+	for _, tr := range tracks {
+		if tr.GDriveFileID != "" {
+			ext := tr.FileExt
+			if ext == "" {
+				ext = domain.ExtMP3
+			}
+			destPath := filepath.Join(audioDir, tr.ID+"."+string(ext))
+			if info, statErr := os.Stat(destPath); statErr != nil || info.IsDir() || info.Size() == 0 {
+				audioQueue = append(audioQueue, tr)
+			} else {
+				_ = repo.UpsertLocalCache(ctx, domain.LocalCacheEntry{
+					TrackID:        tr.ID,
+					LocalPath:      destPath,
+					SizeBytes:      info.Size(),
+					LastAccessedAt: time.Now().UTC(),
+					IsPinned:       true,
+				})
+			}
+		}
+		if tr.GDriveCoverID != "" && !hasLocalCover(coversDir, tr.ID) {
+			coverQueue = append(coverQueue, tr)
+		}
+	}
+
+	log.Printf("[Pull] Found %d missing audio tracks and %d missing covers on Google Drive", len(audioQueue), len(coverQueue))
+	if len(audioQueue) == 0 && len(coverQueue) == 0 {
+		log.Printf("[Pull] Nothing to download; everything is already on local disk.")
+		return nil
+	}
+
+	var (
+		downloadedAudio atomic.Int64
+		failedAudio     atomic.Int64
+		downloadedCover atomic.Int64
+	)
+
+	const workers = 6
+	jobs := make(chan domain.Track, len(audioQueue))
+	for _, tr := range audioQueue {
+		jobs <- tr
+	}
+	close(jobs)
+
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for tr := range jobs {
+				if ctx.Err() != nil {
+					return
+				}
+				ext := tr.FileExt
+				if ext == "" {
+					ext = domain.ExtMP3
+				}
+				destPath := filepath.Join(audioDir, tr.ID+"."+string(ext))
+				tmpPath := destPath + ".tmp"
+				_ = os.Remove(tmpPath)
+
+				dlCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+				rc, dlErr := cloud.DownloadFile(dlCtx, tr.GDriveFileID)
+				if dlErr != nil {
+					cancel()
+					failedAudio.Add(1)
+					log.Printf("[Pull] audio %s (%s - %s) failed: %v", tr.ID, tr.Artist, tr.Title, dlErr)
+					continue
+				}
+				out, createErr := os.Create(tmpPath)
+				if createErr != nil {
+					_ = rc.Close()
+					cancel()
+					failedAudio.Add(1)
+					continue
+				}
+				_, copyErr := io.Copy(out, rc)
+				_ = out.Close()
+				_ = rc.Close()
+				cancel()
+				if copyErr != nil {
+					_ = os.Remove(tmpPath)
+					failedAudio.Add(1)
+					log.Printf("[Pull] write %s failed: %v", tr.ID, copyErr)
+					continue
+				}
+				if renErr := os.Rename(tmpPath, destPath); renErr != nil {
+					_ = os.Remove(tmpPath)
+					failedAudio.Add(1)
+					continue
+				}
+				st, stErr := os.Stat(destPath)
+				if stErr != nil || st.Size() == 0 {
+					failedAudio.Add(1)
+					continue
+				}
+				_ = repo.UpsertLocalCache(ctx, domain.LocalCacheEntry{
+					TrackID:        tr.ID,
+					LocalPath:      destPath,
+					SizeBytes:      st.Size(),
+					LastAccessedAt: time.Now().UTC(),
+					IsPinned:       true,
+				})
+				if tr.DurationSec == 0 {
+					if dur := audiotags.ProbeDurationSec(ctx, destPath); dur > 0 {
+						tr.DurationSec = dur
+						_ = repo.UpsertTrack(ctx, tr)
+					}
+				}
+				n := downloadedAudio.Add(1)
+				if n%25 == 0 || int(n) == len(audioQueue) {
+					log.Printf("[Pull] Audio progress: %d / %d (failed=%d)", n, len(audioQueue), failedAudio.Load())
+				}
+			}
+		}()
+	}
+	wg.Wait()
+
+	for _, tr := range coverQueue {
+		if ctx.Err() != nil {
+			break
+		}
+		dlCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		rc, dlErr := cloud.DownloadFile(dlCtx, tr.GDriveCoverID)
+		if dlErr != nil {
+			cancel()
+			continue
+		}
+		data, readErr := io.ReadAll(io.LimitReader(rc, maxCoverBytes))
+		_ = rc.Close()
+		cancel()
+		if readErr == nil && audiotags.IsValidImageHeader(data) {
+			destCov := filepath.Join(coversDir, tr.ID+".jpg")
+			if os.WriteFile(destCov, data, 0o644) == nil {
+				downloadedCover.Add(1)
+			}
+		}
+	}
+
+	log.Printf("[Pull] Complete: audio=%d/%d (failed=%d), covers=%d/%d",
+		downloadedAudio.Load(), len(audioQueue), failedAudio.Load(), downloadedCover.Load(), len(coverQueue))
+	return nil
+}
+
+func hasLocalCover(coversDir, trackID string) bool {
+	for _, ext := range []string{".jpg", ".jpeg", ".png", ".webp", ".gif"} {
+		if regularFileExists(filepath.Join(coversDir, trackID+ext)) {
+			return true
+		}
+	}
+	return false
 }
 
 func regularFileExists(path string) bool {
