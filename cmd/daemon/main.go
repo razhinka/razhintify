@@ -39,7 +39,7 @@ var coverHTTPClient = &http.Client{Timeout: coverFetchTimeout}
 
 func main() {
 	gdriveAuth := flag.Bool("gdrive-auth", false, "Run interactive Google Drive OAuth2 authorization and exit")
-	gdriveSync := flag.Bool("gdrive-sync", false, "Enable background Google Drive sync (disabled by default; local-only mode)")
+	gdriveSync := flag.Bool("gdrive-sync", true, "Enable background Google Drive sync")
 	gdrivePullAll := flag.Bool("gdrive-pull-all", false, "Download all Google Drive-backed tracks and covers to local disk and exit")
 	dbPath := flag.String("db", "music.db", "Path to SQLite database file")
 	subsonicAddr := flag.String("subsonic-addr", ":4040", "Listen address for Subsonic API server")
@@ -47,7 +47,7 @@ func main() {
 	credentialsPath := flag.String("credentials", "credentials.json", "Path to Google OAuth2 credentials JSON")
 	tokenPath := flag.String("token", "gdrive_token.json", "Path to Google OAuth2 token JSON")
 	cacheDir := flag.String("cache-dir", "cache", "Base directory for audio, cover, and temp caches")
-	maxCacheMB := flag.Int64("max-cache-mb", 0, "Maximum unpinned local cache size in MiB (<= 0 disables eviction)")
+	maxCacheMB := flag.Int64("max-cache-mb", 4096, "Maximum unpinned local cache size in MiB (<= 0 disables eviction)")
 	syncInterval := flag.Duration("sync-interval", 2*time.Minute, "Interval between background Google Drive sync cycles")
 	tgToken := flag.String("tg-token", "", "Telegram Bot API token (or set TELEGRAM_BOT_TOKEN)")
 	tgAllowedUser := flag.Int64("tg-allowed-user", 0, "Optional Telegram user ID allowed to use the bot (or set TELEGRAM_ALLOWED_USER_ID)")
@@ -97,7 +97,11 @@ func main() {
 	}
 
 	var cloud domain.CloudSyncProvider
-	if *gdriveSync || strings.EqualFold(strings.TrimSpace(os.Getenv("GDRIVE_SYNC")), "true") {
+	syncEnabled := *gdriveSync
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("GDRIVE_SYNC")), "false") {
+		syncEnabled = false
+	}
+	if syncEnabled {
 		cloud = initCloudSync(ctx, *credentialsPath, *tokenPath)
 	} else {
 		log.Printf("[Sync] Google Drive sync disabled (local-only mode)")
