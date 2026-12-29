@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"razhintify/internal/domain"
+	"razhintify/internal/library"
 )
 
 const apiVersion = "1.16.1"
@@ -37,12 +38,25 @@ type SubsonicResponse struct {
 	Album         *AlbumWithSongsID3 `json:"album,omitempty" xml:"album,omitempty"`
 	AlbumList     *AlbumList         `json:"albumList,omitempty" xml:"albumList,omitempty"`
 	AlbumList2    *AlbumList2        `json:"albumList2,omitempty" xml:"albumList2,omitempty"`
-	Song          *ChildSong         `json:"song,omitempty" xml:"song,omitempty"`
-	SearchResult3 *SearchResult3     `json:"searchResult3,omitempty" xml:"searchResult3,omitempty"`
-	Starred       *Starred           `json:"starred,omitempty" xml:"starred,omitempty"`
-	Starred2      *Starred2          `json:"starred2,omitempty" xml:"starred2,omitempty"`
-	Playlists     *Playlists         `json:"playlists,omitempty" xml:"playlists,omitempty"`
-	Playlist      *PlaylistWithSongs `json:"playlist,omitempty" xml:"playlist,omitempty"`
+	Song          *ChildSong              `json:"song,omitempty" xml:"song,omitempty"`
+	SearchResult3 *SearchResult3          `json:"searchResult3,omitempty" xml:"searchResult3,omitempty"`
+	Starred       *Starred                `json:"starred,omitempty" xml:"starred,omitempty"`
+	Starred2      *Starred2               `json:"starred2,omitempty" xml:"starred2,omitempty"`
+	Playlists     *Playlists              `json:"playlists,omitempty" xml:"playlists,omitempty"`
+	Playlist      *PlaylistWithSongs      `json:"playlist,omitempty" xml:"playlist,omitempty"`
+	OpenSubsonicExtensions []OpenSubsonicExtension `json:"openSubsonicExtensions,omitempty" xml:"openSubsonicExtensions,omitempty"`
+}
+
+// OpenSubsonicExtension describes a supported OpenSubsonic extension.
+type OpenSubsonicExtension struct {
+	Name     string `json:"name" xml:"name,attr"`
+	Versions []int  `json:"versions" xml:"versions"`
+}
+
+// ArtistRef is an OpenSubsonic reference to a single artist entity.
+type ArtistRef struct {
+	ID   string `json:"id" xml:"id,attr"`
+	Name string `json:"name" xml:"name,attr"`
 }
 
 type SubsonicError struct {
@@ -130,28 +144,32 @@ type ArtistWithAlbums struct {
 }
 
 type AlbumID3 struct {
-	ID        string `json:"id" xml:"id,attr"`
-	Name      string `json:"name" xml:"name,attr"`
-	Artist    string `json:"artist,omitempty" xml:"artist,attr,omitempty"`
-	ArtistID  string `json:"artistId,omitempty" xml:"artistId,attr,omitempty"`
-	CoverArt  string `json:"coverArt,omitempty" xml:"coverArt,attr,omitempty"`
-	SongCount int    `json:"songCount" xml:"songCount,attr"`
-	Duration  int    `json:"duration" xml:"duration,attr"`
-	Created   string `json:"created" xml:"created,attr"`
-	Starred   string `json:"starred,omitempty" xml:"starred,attr,omitempty"`
+	ID            string      `json:"id" xml:"id,attr"`
+	Name          string      `json:"name" xml:"name,attr"`
+	Artist        string      `json:"artist,omitempty" xml:"artist,attr,omitempty"`
+	ArtistID      string      `json:"artistId,omitempty" xml:"artistId,attr,omitempty"`
+	Artists       []ArtistRef `json:"artists,omitempty" xml:"artists>artist,omitempty"`
+	DisplayArtist string      `json:"displayArtist,omitempty" xml:"displayArtist,attr,omitempty"`
+	CoverArt      string      `json:"coverArt,omitempty" xml:"coverArt,attr,omitempty"`
+	SongCount     int         `json:"songCount" xml:"songCount,attr"`
+	Duration      int         `json:"duration" xml:"duration,attr"`
+	Created       string      `json:"created" xml:"created,attr"`
+	Starred       string      `json:"starred,omitempty" xml:"starred,attr,omitempty"`
 }
 
 type AlbumWithSongsID3 struct {
-	ID        string      `json:"id" xml:"id,attr"`
-	Name      string      `json:"name" xml:"name,attr"`
-	Artist    string      `json:"artist,omitempty" xml:"artist,attr,omitempty"`
-	ArtistID  string      `json:"artistId,omitempty" xml:"artistId,attr,omitempty"`
-	CoverArt  string      `json:"coverArt,omitempty" xml:"coverArt,attr,omitempty"`
-	SongCount int         `json:"songCount" xml:"songCount,attr"`
-	Duration  int         `json:"duration" xml:"duration,attr"`
-	Created   string      `json:"created" xml:"created,attr"`
-	Starred   string      `json:"starred,omitempty" xml:"starred,attr,omitempty"`
-	Song      []ChildSong `json:"song" xml:"song"`
+	ID            string      `json:"id" xml:"id,attr"`
+	Name          string      `json:"name" xml:"name,attr"`
+	Artist        string      `json:"artist,omitempty" xml:"artist,attr,omitempty"`
+	ArtistID      string      `json:"artistId,omitempty" xml:"artistId,attr,omitempty"`
+	Artists       []ArtistRef `json:"artists,omitempty" xml:"artists>artist,omitempty"`
+	DisplayArtist string      `json:"displayArtist,omitempty" xml:"displayArtist,attr,omitempty"`
+	CoverArt      string      `json:"coverArt,omitempty" xml:"coverArt,attr,omitempty"`
+	SongCount     int         `json:"songCount" xml:"songCount,attr"`
+	Duration      int         `json:"duration" xml:"duration,attr"`
+	Created       string      `json:"created" xml:"created,attr"`
+	Starred       string      `json:"starred,omitempty" xml:"starred,attr,omitempty"`
+	Song          []ChildSong `json:"song" xml:"song"`
 }
 
 type AlbumList struct {
@@ -181,11 +199,15 @@ type ChildSong struct {
 	Path        string `json:"path,omitempty" xml:"path,attr,omitempty"`
 	IsVideo     bool   `json:"isVideo" xml:"isVideo,attr"`
 	Created     string `json:"created" xml:"created,attr"`
-	AlbumID     string `json:"albumId,omitempty" xml:"albumId,attr,omitempty"`
-	ArtistID    string `json:"artistId,omitempty" xml:"artistId,attr,omitempty"`
-	Type        string `json:"type,omitempty" xml:"type,attr,omitempty"`
-    SongCount int `json:"songCount,omitempty" xml:"songCount,attr,omitempty"`
-	Starred     string `json:"starred,omitempty" xml:"starred,attr,omitempty"`
+	AlbumID            string      `json:"albumId,omitempty" xml:"albumId,attr,omitempty"`
+	ArtistID           string      `json:"artistId,omitempty" xml:"artistId,attr,omitempty"`
+	Artists            []ArtistRef `json:"artists,omitempty" xml:"artists>artist,omitempty"`
+	DisplayArtist      string      `json:"displayArtist,omitempty" xml:"displayArtist,attr,omitempty"`
+	AlbumArtists       []ArtistRef `json:"albumArtists,omitempty" xml:"albumArtists>artist,omitempty"`
+	DisplayAlbumArtist string      `json:"displayAlbumArtist,omitempty" xml:"displayAlbumArtist,attr,omitempty"`
+	Type               string      `json:"type,omitempty" xml:"type,attr,omitempty"`
+	SongCount          int         `json:"songCount,omitempty" xml:"songCount,attr,omitempty"`
+	Starred            string      `json:"starred,omitempty" xml:"starred,attr,omitempty"`
 }
 
 type SearchResult3 struct {
@@ -238,27 +260,16 @@ type PlaylistWithSongs struct {
 }
 
 func makeArtistID(artist string) string {
-	norm := strings.ToLower(strings.TrimSpace(artist))
-	if norm == "" {
-		norm = "unknown artist"
-	}
-	sum := sha256.Sum256([]byte("artist::" + norm))
-	return "art_" + hex.EncodeToString(sum[:8])
+	return library.MakeArtistID(artist)
 }
 
 // MakeAlbumID returns the canonical Subsonic album ID for an artist and album title.
 func MakeAlbumID(artist, album string) string {
-	return makeAlbumID(artist, album)
+	return library.MakeAlbumID(artist, album)
 }
 
 func makeAlbumID(artist, album string) string {
-	normArtist := strings.ToLower(strings.TrimSpace(artist))
-	normAlbum := strings.ToLower(strings.TrimSpace(album))
-	if normAlbum == "" {
-		return ""
-	}
-	sum := sha256.Sum256([]byte("album::" + normArtist + "::" + normAlbum))
-	return "alb_" + hex.EncodeToString(sum[:8])
+	return library.MakeAlbumID(artist, album)
 }
 
 func makeCandidateID(cand domain.AudioCandidate) string {

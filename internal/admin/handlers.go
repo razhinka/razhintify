@@ -27,9 +27,9 @@ import (
 
 	"razhintify/internal/audiotags"
 	"razhintify/internal/domain"
+	"razhintify/internal/library"
 	"razhintify/internal/resolver"
 	"razhintify/internal/spotify"
-	"razhintify/internal/subsonic"
 )
 
 const (
@@ -976,15 +976,21 @@ func (s *Server) ImportLocalFolder(ctx context.Context, rawPath, artistOverride,
 
 // ── Track Editing, Cover, Hot-Swap Audio & Deletion ─────────────────────────
 
+type trackMetadataUpdater interface {
+	UpdateTrackMetadata(ctx context.Context, track domain.Track) error
+}
+
 type patchTrackRequest struct {
-	Title       *string `json:"title"`
-	Artist      *string `json:"artist"`
-	Album       *string `json:"album"`
-	Genre       *string `json:"genre"`
-	Year        *int    `json:"year"`
-	TrackNumber *int    `json:"track_number"`
-	IsStarred   *bool   `json:"is_starred"`
-	CoverURL    *string `json:"cover_url"`
+	Title       *string   `json:"title"`
+	Artist      *string   `json:"artist"`
+	AlbumArtist *string   `json:"album_artist"`
+	Artists     *[]string `json:"artists"`
+	Album       *string   `json:"album"`
+	Genre       *string   `json:"genre"`
+	Year        *int      `json:"year"`
+	TrackNumber *int      `json:"track_number"`
+	IsStarred   *bool     `json:"is_starred"`
+	CoverURL    *string   `json:"cover_url"`
 }
 
 func (s *Server) handlePatchTrack(w http.ResponseWriter, r *http.Request) {
@@ -1026,6 +1032,18 @@ func (s *Server) handlePatchTrack(w http.ResponseWriter, r *http.Request) {
 		}
 		track.Artist = trimmed
 	}
+	if req.AlbumArtist != nil {
+		track.AlbumArtist = strings.TrimSpace(*req.AlbumArtist)
+	}
+	if req.Artists != nil {
+		cleaned := make([]string, 0, len(*req.Artists))
+		for _, a := range *req.Artists {
+			if t := strings.TrimSpace(a); t != "" {
+				cleaned = append(cleaned, t)
+			}
+		}
+		track.Artists = cleaned
+	}
 	if req.Album != nil {
 		track.Album = strings.TrimSpace(*req.Album)
 	}
@@ -1051,7 +1069,12 @@ func (s *Server) handlePatchTrack(w http.ResponseWriter, r *http.Request) {
 	}
 	track.UpdatedAt = time.Now().UTC()
 
-	if err := s.store.UpsertTrack(r.Context(), *track); err != nil {
+	if updater, ok := s.store.(trackMetadataUpdater); ok {
+		err = updater.UpdateTrackMetadata(r.Context(), *track)
+	} else {
+		err = s.store.UpsertTrack(r.Context(), *track)
+	}
+	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -1347,37 +1370,14 @@ func (s *Server) handleListStarredAlbums(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	type agg struct {
-		album      string
-		artist     string
-		count      int
-		coverTrack string
+	var exceptions []string
+	if exRepo, ok := s.store.(domain.ArtistExceptionRepository); ok {
+		if exList, exErr := exRepo.ListArtistExceptions(r.Context()); exErr == nil {
+			exceptions = exList
+		}
 	}
-	byID := make(map[string]*agg)
-	for _, t := range tracks {
-		alb := strings.TrimSpace(t.Album)
-		if alb == "" {
-			continue
-		}
-		art := strings.TrimSpace(t.AlbumArtist)
-		if art == "" {
-			art = strings.TrimSpace(t.Artist)
-		}
-		aid := subsonic.MakeAlbumID(art, alb)
-		if _, ok := starredMap[aid]; !ok {
-			continue
-		}
-		cur := byID[aid]
-		if cur == nil {
-			cur = &agg{
-				album:      alb,
-				artist:     art,
-				coverTrack: t.ID,
-			}
-			byID[aid] = cur
-		}
-		cur.count++
-	}
+
+	libIdx := library.BuildIndex(tracks, exceptions)
 
 	out := make([]starredAlbumItem, 0, len(starredMap))
 	for aid, ts := range starredMap {
@@ -1386,11 +1386,13 @@ func (s *Server) handleListStarredAlbums(w http.ResponseWriter, r *http.Request)
 			Album:     aid,
 			StarredAt: ts.UTC().Format(time.RFC3339),
 		}
-		if cur, ok := byID[aid]; ok {
-			item.Album = cur.album
-			item.Artist = cur.artist
-			item.TrackCount = cur.count
-			item.CoverTrack = cur.coverTrack
+		if alb, ok := libIdx.AlbumsByID[aid]; ok {
+			item.Album = alb.Name
+			item.Artist = alb.DisplayArtist
+			item.TrackCount = len(alb.Tracks)
+			if len(alb.Tracks) > 0 {
+				item.CoverTrack = alb.Tracks[0].Track.ID
+			}
 		}
 		out = append(out, item)
 	}
@@ -1400,6 +1402,101 @@ func (s *Server) handleListStarredAlbums(w http.ResponseWriter, r *http.Request)
 	})
 
 	writeJSON(w, http.StatusOK, map[string]any{"albums": out})
+}
+
+// ── Artist Exceptions ───────────────────────────────────────────────────────
+
+func (s *Server) handleListArtistExceptions(w http.ResponseWriter, r *http.Request) {
+	custom := []string{}
+	if exRepo, ok := s.store.(domain.ArtistExceptionRepository); ok {
+		list, err := exRepo.ListArtistExceptions(r.Context())
+		if err != nil {
+			writeJSONError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		if list != nil {
+			custom = list
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"defaults": domain.DefaultArtistExceptions,
+		"custom":   custom,
+	})
+}
+
+func (s *Server) handleAddArtistException(w http.ResponseWriter, r *http.Request) {
+	exRepo, ok := s.store.(domain.ArtistExceptionRepository)
+	if !ok {
+		writeJSONError(w, http.StatusNotImplemented, "artist exceptions are not supported by this store")
+		return
+	}
+	var req struct {
+		Name string `json:"name"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid JSON payload: "+err.Error())
+		return
+	}
+	name := strings.TrimSpace(req.Name)
+	if name == "" {
+		writeJSONError(w, http.StatusBadRequest, "name is required")
+		return
+	}
+	if err := exRepo.AddArtistException(r.Context(), name); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	custom, err := exRepo.ListArtistExceptions(r.Context())
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if custom == nil {
+		custom = []string{}
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"status": "ok",
+		"name":   name,
+		"custom": custom,
+	})
+}
+
+func (s *Server) handleDeleteArtistException(w http.ResponseWriter, r *http.Request) {
+	exRepo, ok := s.store.(domain.ArtistExceptionRepository)
+	if !ok {
+		writeJSONError(w, http.StatusNotImplemented, "artist exceptions are not supported by this store")
+		return
+	}
+	name := strings.TrimSpace(r.URL.Query().Get("name"))
+	if name == "" && r.Body != nil {
+		var req struct {
+			Name string `json:"name"`
+		}
+		if err := decodeJSON(r, &req); err == nil {
+			name = strings.TrimSpace(req.Name)
+		}
+	}
+	if name == "" {
+		writeJSONError(w, http.StatusBadRequest, "name is required")
+		return
+	}
+	if err := exRepo.DeleteArtistException(r.Context(), name); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	custom, err := exRepo.ListArtistExceptions(r.Context())
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if custom == nil {
+		custom = []string{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status": "deleted",
+		"name":   name,
+		"custom": custom,
+	})
 }
 
 func (s *Server) handleSetAlbumStarred(w http.ResponseWriter, r *http.Request) {
@@ -2972,7 +3069,7 @@ func (s *Server) hydrateSingleTrack(ctx context.Context, t domain.Track) error {
 	if err != nil {
 		return fmt.Errorf("search %q: %w", query, err)
 	}
-	ranked := subsonic.RankCandidates(cands, t)
+	ranked := resolver.RankCandidates(cands, t)
 	if len(ranked) == 0 {
 		return fmt.Errorf("no downloadable audio candidate for %q", query)
 	}

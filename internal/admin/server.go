@@ -112,6 +112,9 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/hydrate", s.handleStartHydrate)
 	s.mux.HandleFunc("GET /api/hydrate/status", s.handleHydrateStatus)
 	s.mux.HandleFunc("POST /api/hydrate/cancel", s.handleCancelHydrate)
+	s.mux.HandleFunc("GET /api/artist-exceptions", s.handleListArtistExceptions)
+	s.mux.HandleFunc("POST /api/artist-exceptions", s.handleAddArtistException)
+	s.mux.HandleFunc("DELETE /api/artist-exceptions", s.handleDeleteArtistException)
 }
 
 // ServeHTTP applies CORS headers and dispatches requests through the Go 1.22+ ServeMux.

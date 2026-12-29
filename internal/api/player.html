@@ -1,0 +1,821 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>razhintify</title>
+  <link rel="manifest" href="/manifest.json">
+  <style>
+    body {
+      background: #fff;
+      color: #000;
+      font-family: monospace;
+      font-size: 13px;
+      margin: 8px;
+      line-height: 1.4;
+    }
+    a { color: #00e; }
+    a:visited { color: #551a8b; }
+    h1, h2, h3 { margin: 8px 0 4px 0; font-family: serif; }
+    hr { border: 0; border-top: 1px solid #000; margin: 8px 0; }
+    fieldset { border: 1px solid #000; padding: 6px 8px; margin-bottom: 8px; }
+    legend { font-weight: bold; }
+    table { border-collapse: collapse; width: 100%; margin: 6px 0; }
+    th, td { border: 1px solid #999; padding: 3px 5px; text-align: left; vertical-align: middle; }
+    th { background: #eee; }
+    button, input, select { font-family: monospace; font-size: 12px; }
+    audio { width: 100%; max-width: 600px; height: 32px; margin-top: 4px; }
+    nav { margin: 6px 0; }
+    nav a { margin-right: 8px; }
+    .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    .cover-sm { width: 48px; height: 48px; object-fit: cover; border: 1px solid #000; background: #eee; }
+    .cover-xs { width: 32px; height: 32px; object-fit: cover; border: 1px solid #999; background: #eee; }
+    .cover-lg { width: 120px; height: 120px; object-fit: cover; border: 1px solid #000; background: #eee; }
+    .muted { color: #555; }
+    .active-row { background: #ffffcc; }
+    .err { color: #900; font-weight: bold; }
+    .nowrap { white-space: nowrap; }
+    #queue-panel { margin-top: 6px; border-top: 1px dashed #666; padding-top: 4px; }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>razhintify</h1>
+    <nav>
+      <a href="#/tracks">[Tracks]</a>
+      <a href="#/albums">[Albums]</a>
+      <a href="#/artists">[Artists]</a>
+      <a href="#/playlists">[Playlists]</a>
+      <form id="global-search" style="display:inline;">
+        <input id="global-q" type="text" placeholder="search..." size="18">
+        <button type="submit">Go</button>
+      </form>
+      <button type="button" id="btn-token">API Token</button>
+    </nav>
+  </header>
+
+  <fieldset id="player-box">
+    <legend>Now Playing</legend>
+    <div class="row">
+      <img id="np-cover" class="cover-sm" alt="" src="">
+      <div>
+        <div><strong id="np-title">Nothing playing</strong></div>
+        <div id="np-meta" class="muted">-</div>
+      </div>
+    </div>
+    <div class="row" style="margin-top:4px;">
+      <button type="button" id="btn-prev">Prev</button>
+      <button type="button" id="btn-play">Play/Pause</button>
+      <button type="button" id="btn-next">Next</button>
+      <button type="button" id="btn-np-star">☆</button>
+      <label><input type="checkbox" id="chk-shuffle"> Shuffle</label>
+      <label><input type="checkbox" id="chk-mp3"> MP3 192k</label>
+      <button type="button" id="btn-toggle-queue">Queue (<span id="queue-count">0</span>)</button>
+    </div>
+    <audio id="audio" controls preload="metadata"></audio>
+    <div id="queue-panel" class="hidden">
+      <div class="row">
+        <strong>Queue</strong>
+        <button type="button" id="btn-clear-queue">Clear</button>
+      </div>
+      <table id="queue-table">
+        <thead><tr><th>#</th><th>Title</th><th>Artist</th><th>Act</th></tr></thead>
+        <tbody id="queue-body"></tbody>
+      </table>
+    </div>
+  </fieldset>
+
+  <div id="status" class="muted"></div>
+  <main id="app">Loading...</main>
+
+  <footer>
+    <hr>
+    <small class="muted">razhintify REST v1 &middot; plain HTML</small>
+  </footer>
+
+<script>
+(function () {
+  "use strict";
+
+  var TOKEN_KEY = "razhintify_api_token";
+  var MP3_KEY = "razhintify_mp3_mode";
+
+  var state = {
+    queue: [],
+    queueIndex: -1,
+    currentTrack: null,
+    shuffle: false,
+    mp3Mode: localStorage.getItem(MP3_KEY) === "1",
+    lastTracks: []
+  };
+
+  var audio = document.getElementById("audio");
+  var app = document.getElementById("app");
+  var statusEl = document.getElementById("status");
+  var npCover = document.getElementById("np-cover");
+  var npTitle = document.getElementById("np-title");
+  var npMeta = document.getElementById("np-meta");
+  var npStar = document.getElementById("btn-np-star");
+  var queuePanel = document.getElementById("queue-panel");
+  var queueBody = document.getElementById("queue-body");
+  var queueCount = document.getElementById("queue-count");
+  var chkShuffle = document.getElementById("chk-shuffle");
+  var chkMp3 = document.getElementById("chk-mp3");
+
+  chkMp3.checked = state.mp3Mode;
+
+  function getToken() {
+    return (localStorage.getItem(TOKEN_KEY) || "").trim();
+  }
+
+  function esc(s) {
+    return String(s == null ? "" : s)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function fmtDur(sec) {
+    sec = Math.max(0, Math.floor(sec || 0));
+    var m = Math.floor(sec / 60);
+    var s = sec % 60;
+    return m + ":" + (s < 10 ? "0" : "") + s;
+  }
+
+  function withToken(url) {
+    var tok = getToken();
+    if (!url || !tok) return url;
+    return url + (url.indexOf("?") >= 0 ? "&" : "?") + "token=" + encodeURIComponent(tok);
+  }
+
+  function streamUrlFor(track) {
+    var u = track.stream_url || ("/api/v1/tracks/" + encodeURIComponent(track.id) + "/stream");
+    if (state.mp3Mode) {
+      u += (u.indexOf("?") >= 0 ? "&" : "?") + "format=mp3&bitrate=192";
+    }
+    return withToken(u);
+  }
+
+  function coverUrlFor(url) {
+    return url ? withToken(url) : "";
+  }
+
+  function renderArtistLinks(artists, fallback) {
+    if (!artists || !artists.length) return esc(fallback || "");
+    return artists.map(function (a) {
+      return '<a href="#/artist/' + encodeURIComponent(a.id) + '">' + esc(a.name) + '</a>';
+    }).join(", ");
+  }
+
+  function setStatus(msg, isErr) {
+    statusEl.textContent = msg || "";
+    statusEl.className = isErr ? "err" : "muted";
+  }
+
+  async function apiFetch(path, opts) {
+    opts = opts || {};
+    opts.headers = Object.assign({}, opts.headers || {});
+    var tok = getToken();
+    if (tok) opts.headers["Authorization"] = "Bearer " + tok;
+    if (opts.body && !opts.headers["Content-Type"]) {
+      opts.headers["Content-Type"] = "application/json";
+    }
+    var res = await fetch(path, opts);
+    if (res.status === 401) {
+      setStatus("401 Unauthorized — click [API Token] to set token.", true);
+      throw new Error("unauthorized");
+    }
+    var text = await res.text();
+    var data = null;
+    try { data = text ? JSON.parse(text) : null; } catch (e) {}
+    if (!res.ok) {
+      var errMsg = (data && data.error) ? data.error : ("HTTP " + res.status);
+      throw new Error(errMsg);
+    }
+    return data;
+  }
+
+  function postEvent(trackId, eventType, listenedSec) {
+    if (!trackId) return;
+    apiFetch("/api/v1/events", {
+      method: "POST",
+      body: JSON.stringify({
+        track_id: trackId,
+        event_type: eventType,
+        listened_sec: Math.floor(listenedSec || 0),
+        device_id: "web-player"
+      })
+    }).catch(function () {});
+  }
+
+  function updateMediaSession(track) {
+    if (!("mediaSession" in navigator) || !track) return;
+    try {
+      navigator.mediaSession.metadata = new MediaMetadata({
+        title: track.title || "",
+        artist: track.artist || "",
+        album: track.album || "",
+        artwork: track.cover_url ? [{ src: coverUrlFor(track.cover_url) }] : []
+      });
+    } catch (e) {}
+  }
+
+  if ("mediaSession" in navigator) {
+    try {
+      navigator.mediaSession.setActionHandler("play", function () { audio.play(); });
+      navigator.mediaSession.setActionHandler("pause", function () { audio.pause(); });
+      navigator.mediaSession.setActionHandler("previoustrack", function () { playPrev(); });
+      navigator.mediaSession.setActionHandler("nexttrack", function () { playNext(true); });
+    } catch (e) {}
+  }
+
+  function renderQueue() {
+    queueCount.textContent = String(state.queue.length);
+    if (!state.queue.length) {
+      queueBody.innerHTML = '<tr><td colspan="4" class="muted">Queue is empty.</td></tr>';
+      return;
+    }
+    queueBody.innerHTML = state.queue.map(function (t, i) {
+      var cls = (i === state.queueIndex) ? ' class="active-row"' : '';
+      return '<tr' + cls + '>' +
+        '<td>' + (i + 1) + '</td>' +
+        '<td>' + esc(t.title) + '</td>' +
+        '<td>' + esc(t.artist) + '</td>' +
+        '<td class="nowrap">' +
+          '<button type="button" data-qplay="' + i + '">Play</button> ' +
+          '<button type="button" data-qdel="' + i + '">x</button>' +
+        '</td>' +
+      '</tr>';
+    }).join("");
+  }
+
+  function updateNowPlaying() {
+    var t = state.currentTrack;
+    if (!t) {
+      npTitle.textContent = "Nothing playing";
+      npMeta.textContent = "-";
+      npCover.src = "";
+      npStar.textContent = "☆";
+      return;
+    }
+    npTitle.textContent = t.title;
+    npMeta.innerHTML =
+      renderArtistLinks(t.artists, t.artist) +
+      (t.album ? ' &mdash; <a href="#/album/' + encodeURIComponent(t.album_id) + '">' + esc(t.album) + '</a>' : '');
+    npCover.src = coverUrlFor(t.cover_url);
+    npStar.textContent = t.is_starred ? "★" : "☆";
+    updateMediaSession(t);
+    renderQueue();
+  }
+
+  function playTrackAt(idx) {
+    if (idx < 0 || idx >= state.queue.length) return;
+    state.queueIndex = idx;
+    var t = state.queue[idx];
+    state.currentTrack = t;
+    audio.src = streamUrlFor(t);
+    audio.play().catch(function () {});
+    updateNowPlaying();
+  }
+
+  function playList(tracks, startIdx) {
+    if (!tracks || !tracks.length) return;
+    state.queue = tracks.slice();
+    playTrackAt(startIdx || 0);
+  }
+
+  function addToQueue(track) {
+    if (!track) return;
+    state.queue.push(track);
+    renderQueue();
+    if (!state.currentTrack) playTrackAt(state.queue.length - 1);
+  }
+
+  function playPrev() {
+    if (!state.queue.length) return;
+    if (audio.currentTime > 3) {
+      audio.currentTime = 0;
+      return;
+    }
+    var prev = state.queueIndex - 1;
+    if (prev < 0) prev = 0;
+    playTrackAt(prev);
+  }
+
+  function playNext(manual) {
+    if (!state.queue.length) return;
+    if (manual && state.currentTrack && audio.currentTime > 0 && audio.currentTime < 25) {
+      postEvent(state.currentTrack.id, "early_skip", audio.currentTime);
+    }
+    var next;
+    if (state.shuffle && state.queue.length > 1) {
+      do { next = Math.floor(Math.random() * state.queue.length); } while (next === state.queueIndex);
+    } else {
+      next = state.queueIndex + 1;
+      if (next >= state.queue.length) return;
+    }
+    playTrackAt(next);
+  }
+
+  async function toggleStarTrack(track, btn) {
+    var next = !track.is_starred;
+    await apiFetch("/api/v1/tracks/" + encodeURIComponent(track.id) + "/star", {
+      method: next ? "POST" : "DELETE"
+    });
+    track.is_starred = next;
+    if (btn) btn.textContent = next ? "★" : "☆";
+    if (state.currentTrack && state.currentTrack.id === track.id) {
+      state.currentTrack.is_starred = next;
+      npStar.textContent = next ? "★" : "☆";
+    }
+    if (next) postEvent(track.id, "like", audio.currentTime);
+  }
+
+  function renderTrackTable(tracks, opts) {
+    opts = opts || {};
+    state.lastTracks = tracks || [];
+    if (!tracks || !tracks.length) return '<p class="muted">No tracks.</p>';
+    var rows = tracks.map(function (t, i) {
+      var actCls = (state.currentTrack && state.currentTrack.id === t.id) ? ' class="active-row"' : '';
+      return '<tr' + actCls + '>' +
+        '<td>' + (t.track_number || (i + 1)) + '</td>' +
+        '<td><button type="button" data-star-idx="' + i + '">' + (t.is_starred ? "★" : "☆") + '</button></td>' +
+        '<td><a href="#" data-play-idx="' + i + '">' + esc(t.title) + '</a></td>' +
+        '<td>' + renderArtistLinks(t.artists, t.artist) + '</td>' +
+        '<td>' + (t.album_id ? '<a href="#/album/' + encodeURIComponent(t.album_id) + '">' + esc(t.album) + '</a>' : esc(t.album)) + '</td>' +
+        '<td class="nowrap">' + fmtDur(t.duration_sec) + '</td>' +
+        '<td class="nowrap">' +
+          '<button type="button" data-play-idx="' + i + '">Play</button> ' +
+          '<button type="button" data-add-idx="' + i + '">+Q</button>' +
+          (opts.playlistId ? ' <button type="button" data-pl-del="' + esc(t.id) + '">rm</button>' : '') +
+        '</td>' +
+      '</tr>';
+    }).join("");
+    return '<table><thead><tr><th>#</th><th>★</th><th>Title</th><th>Artists</th><th>Album</th><th>Dur</th><th>Actions</th></tr></thead><tbody>' + rows + '</tbody></table>';
+  }
+
+  function bindTrackTableEvents(container, tracks, opts) {
+    opts = opts || {};
+    container.querySelectorAll("[data-play-idx]").forEach(function (el) {
+      el.addEventListener("click", function (ev) {
+        ev.preventDefault();
+        playList(tracks, Number(el.getAttribute("data-play-idx")));
+      });
+    });
+    container.querySelectorAll("[data-add-idx]").forEach(function (el) {
+      el.addEventListener("click", function () {
+        addToQueue(tracks[Number(el.getAttribute("data-add-idx"))]);
+      });
+    });
+    container.querySelectorAll("[data-star-idx]").forEach(function (el) {
+      el.addEventListener("click", function () {
+        toggleStarTrack(tracks[Number(el.getAttribute("data-star-idx"))], el).catch(function (e) {
+          setStatus(e.message, true);
+        });
+      });
+    });
+    if (opts.playlistId) {
+      container.querySelectorAll("[data-pl-del]").forEach(function (el) {
+        el.addEventListener("click", function () {
+          var tid = el.getAttribute("data-pl-del");
+          apiFetch("/api/v1/playlists/" + encodeURIComponent(opts.playlistId) + "/tracks/" + encodeURIComponent(tid), {
+            method: "DELETE"
+          }).then(function () { route(); }).catch(function (e) { setStatus(e.message, true); });
+        });
+      });
+    }
+  }
+
+  function renderAlbumTable(albums) {
+    if (!albums || !albums.length) return '<p class="muted">No albums.</p>';
+    var rows = albums.map(function (a, i) {
+      return '<tr>' +
+        '<td><img class="cover-xs" src="' + esc(coverUrlFor(a.cover_url)) + '" alt=""></td>' +
+        '<td><button type="button" data-alb-star="' + i + '">' + (a.is_starred ? "★" : "☆") + '</button></td>' +
+        '<td><a href="#/album/' + encodeURIComponent(a.id) + '">' + esc(a.name) + '</a></td>' +
+        '<td>' + renderArtistLinks(a.artists, a.display_artist) + '</td>' +
+        '<td>' + a.track_count + '</td>' +
+        '<td>' + (a.year || "") + '</td>' +
+      '</tr>';
+    }).join("");
+    return '<table><thead><tr><th>Art</th><th>★</th><th>Album</th><th>Artist(s)</th><th>Tracks</th><th>Year</th></tr></thead><tbody>' + rows + '</tbody></table>';
+  }
+
+  function bindAlbumStarEvents(container, albums) {
+    container.querySelectorAll("[data-alb-star]").forEach(function (el) {
+      el.addEventListener("click", function () {
+        var a = albums[Number(el.getAttribute("data-alb-star"))];
+        var next = !a.is_starred;
+        apiFetch("/api/v1/albums/" + encodeURIComponent(a.id) + "/star", {
+          method: next ? "POST" : "DELETE"
+        }).then(function () {
+          a.is_starred = next;
+          el.textContent = next ? "★" : "☆";
+        }).catch(function (e) { setStatus(e.message, true); });
+      });
+    });
+  }
+
+  function pagerHTML(offset, limit, total) {
+    var prevDis = offset <= 0 ? " disabled" : "";
+    var nextDis = offset + limit >= total ? " disabled" : "";
+    return '<div class="row" style="margin-top:6px;">' +
+      '<button type="button" id="pg-prev"' + prevDis + '>&lt; Prev</button>' +
+      '<span>' + (total ? (offset + 1) : 0) + '-' + Math.min(offset + limit, total) + ' of ' + total + '</span>' +
+      '<button type="button" id="pg-next"' + nextDis + '>Next &gt;</button>' +
+    '</div>';
+  }
+
+  async function viewTracks(params) {
+    var q = params.get("q") || "";
+    var starred = params.get("starred") === "true";
+    var sort = params.get("sort") || "added";
+    var offset = Number(params.get("offset") || 0);
+    var limit = 50;
+
+    var url = "/api/v1/tracks?limit=" + limit + "&offset=" + offset + "&sort=" + encodeURIComponent(sort);
+    if (q) url += "&q=" + encodeURIComponent(q);
+    if (starred) url += "&starred=true";
+
+    var data = await apiFetch(url);
+    app.innerHTML =
+      '<h2>Tracks</h2>' +
+      '<form id="f-tracks" class="row">' +
+        '<input id="t-q" type="text" placeholder="filter..." value="' + esc(q) + '">' +
+        '<label><input id="t-star" type="checkbox"' + (starred ? " checked" : "") + '> Starred only</label>' +
+        '<select id="t-sort">' +
+          ['added','title','artist','album','year'].map(function (s) {
+            return '<option value="' + s + '"' + (sort === s ? " selected" : "") + '>sort: ' + s + '</option>';
+          }).join("") +
+        '</select>' +
+        '<button type="submit">Apply</button>' +
+        '<button type="button" id="t-play-page">Play Page</button>' +
+      '</form>' +
+      renderTrackTable(data.items) +
+      pagerHTML(data.offset, data.limit, data.total);
+
+    bindTrackTableEvents(app, data.items);
+    document.getElementById("t-play-page").addEventListener("click", function () { playList(data.items, 0); });
+    document.getElementById("f-tracks").addEventListener("submit", function (ev) {
+      ev.preventDefault();
+      var p = new URLSearchParams();
+      if (document.getElementById("t-q").value.trim()) p.set("q", document.getElementById("t-q").value.trim());
+      if (document.getElementById("t-star").checked) p.set("starred", "true");
+      p.set("sort", document.getElementById("t-sort").value);
+      location.hash = "#/tracks?" + p.toString();
+    });
+    var prev = document.getElementById("pg-prev");
+    var next = document.getElementById("pg-next");
+    if (prev && !prev.disabled) prev.addEventListener("click", function () {
+      params.set("offset", String(Math.max(0, offset - limit)));
+      location.hash = "#/tracks?" + params.toString();
+    });
+    if (next && !next.disabled) next.addEventListener("click", function () {
+      params.set("offset", String(offset + limit));
+      location.hash = "#/tracks?" + params.toString();
+    });
+  }
+
+  async function viewAlbums(params) {
+    var q = params.get("q") || "";
+    var starred = params.get("starred") === "true";
+    var sort = params.get("sort") || "name";
+    var offset = Number(params.get("offset") || 0);
+    var limit = 50;
+
+    var url = "/api/v1/albums?limit=" + limit + "&offset=" + offset + "&sort=" + encodeURIComponent(sort);
+    if (q) url += "&q=" + encodeURIComponent(q);
+    if (starred) url += "&starred=true";
+
+    var data = await apiFetch(url);
+    app.innerHTML =
+      '<h2>Albums</h2>' +
+      '<form id="f-albums" class="row">' +
+        '<input id="a-q" type="text" placeholder="filter..." value="' + esc(q) + '">' +
+        '<label><input id="a-star" type="checkbox"' + (starred ? " checked" : "") + '> Starred only</label>' +
+        '<select id="a-sort">' +
+          ['name','artist','year','starred'].map(function (s) {
+            return '<option value="' + s + '"' + (sort === s ? " selected" : "") + '>sort: ' + s + '</option>';
+          }).join("") +
+        '</select>' +
+        '<button type="submit">Apply</button>' +
+      '</form>' +
+      renderAlbumTable(data.items) +
+      pagerHTML(data.offset, data.limit, data.total);
+
+    bindAlbumStarEvents(app, data.items);
+    document.getElementById("f-albums").addEventListener("submit", function (ev) {
+      ev.preventDefault();
+      var p = new URLSearchParams();
+      if (document.getElementById("a-q").value.trim()) p.set("q", document.getElementById("a-q").value.trim());
+      if (document.getElementById("a-star").checked) p.set("starred", "true");
+      p.set("sort", document.getElementById("a-sort").value);
+      location.hash = "#/albums?" + p.toString();
+    });
+    var prev = document.getElementById("pg-prev");
+    var next = document.getElementById("pg-next");
+    if (prev && !prev.disabled) prev.addEventListener("click", function () {
+      params.set("offset", String(Math.max(0, offset - limit)));
+      location.hash = "#/albums?" + params.toString();
+    });
+    if (next && !next.disabled) next.addEventListener("click", function () {
+      params.set("offset", String(offset + limit));
+      location.hash = "#/albums?" + params.toString();
+    });
+  }
+
+  async function viewAlbumDetail(id) {
+    var alb = await apiFetch("/api/v1/albums/" + encodeURIComponent(id));
+    app.innerHTML =
+      '<div class="row">' +
+        '<img class="cover-lg" src="' + esc(coverUrlFor(alb.cover_url)) + '" alt="">' +
+        '<div>' +
+          '<h2>' + esc(alb.name) + '</h2>' +
+          '<div>' + renderArtistLinks(alb.artists, alb.display_artist) + '</div>' +
+          '<div class="muted">' + alb.track_count + ' tracks &middot; ' + fmtDur(alb.duration_sec) + (alb.year ? ' &middot; ' + alb.year : '') + '</div>' +
+          '<div style="margin-top:6px;">' +
+            '<button type="button" id="alb-play">Play Album</button> ' +
+            '<button type="button" id="alb-star">' + (alb.is_starred ? "★ Unstar" : "☆ Star") + '</button>' +
+          '</div>' +
+        '</div>' +
+      '</div>' +
+      renderTrackTable(alb.tracks);
+
+    bindTrackTableEvents(app, alb.tracks);
+    document.getElementById("alb-play").addEventListener("click", function () { playList(alb.tracks, 0); });
+    document.getElementById("alb-star").addEventListener("click", function (ev) {
+      var next = !alb.is_starred;
+      apiFetch("/api/v1/albums/" + encodeURIComponent(alb.id) + "/star", {
+        method: next ? "POST" : "DELETE"
+      }).then(function () {
+        alb.is_starred = next;
+        ev.target.textContent = next ? "★ Unstar" : "☆ Star";
+      }).catch(function (e) { setStatus(e.message, true); });
+    });
+  }
+
+  async function viewArtists(params) {
+    var q = params.get("q") || "";
+    var offset = Number(params.get("offset") || 0);
+    var limit = 100;
+    var url = "/api/v1/artists?limit=" + limit + "&offset=" + offset + (q ? "&q=" + encodeURIComponent(q) : "");
+    var data = await apiFetch(url);
+
+    var rows = data.items.map(function (a) {
+      return '<tr>' +
+        '<td><a href="#/artist/' + encodeURIComponent(a.id) + '">' + esc(a.name) + '</a></td>' +
+        '<td>' + a.album_count + '</td>' +
+        '<td>' + a.appears_on_count + '</td>' +
+        '<td>' + a.track_count + '</td>' +
+      '</tr>';
+    }).join("");
+
+    app.innerHTML =
+      '<h2>Artists</h2>' +
+      '<form id="f-artists" class="row">' +
+        '<input id="ar-q" type="text" placeholder="filter..." value="' + esc(q) + '">' +
+        '<button type="submit">Apply</button>' +
+      '</form>' +
+      '<table><thead><tr><th>Artist</th><th>Albums</th><th>Appears On</th><th>Tracks</th></tr></thead><tbody>' +
+        (rows || '<tr><td colspan="4" class="muted">No artists.</td></tr>') +
+      '</tbody></table>' +
+      pagerHTML(data.offset, data.limit, data.total);
+
+    document.getElementById("f-artists").addEventListener("submit", function (ev) {
+      ev.preventDefault();
+      var p = new URLSearchParams();
+      if (document.getElementById("ar-q").value.trim()) p.set("q", document.getElementById("ar-q").value.trim());
+      location.hash = "#/artists?" + p.toString();
+    });
+    var prev = document.getElementById("pg-prev");
+    var next = document.getElementById("pg-next");
+    if (prev && !prev.disabled) prev.addEventListener("click", function () {
+      params.set("offset", String(Math.max(0, offset - limit)));
+      location.hash = "#/artists?" + params.toString();
+    });
+    if (next && !next.disabled) next.addEventListener("click", function () {
+      params.set("offset", String(offset + limit));
+      location.hash = "#/artists?" + params.toString();
+    });
+  }
+
+  async function viewArtistDetail(id) {
+    var art = await apiFetch("/api/v1/artists/" + encodeURIComponent(id));
+    var allTracks = await apiFetch("/api/v1/artists/" + encodeURIComponent(id) + "/tracks?limit=500");
+
+    app.innerHTML =
+      '<div class="row">' +
+        '<img class="cover-lg" src="' + esc(coverUrlFor(art.cover_url)) + '" alt="">' +
+        '<div>' +
+          '<h2>' + esc(art.name) + '</h2>' +
+          '<div class="muted">' + art.album_count + ' albums &middot; ' + art.appears_on_count + ' appears on &middot; ' + art.track_count + ' tracks</div>' +
+        '</div>' +
+      '</div>' +
+      '<h3>Favorite Tracks (' + art.favorite_tracks.length + ')</h3>' +
+      '<div id="art-fav"></div>' +
+      '<h3>Albums (' + art.albums.length + ')</h3>' +
+      '<div id="art-own"></div>' +
+      '<h3>Appears On (' + art.appears_on.length + ')</h3>' +
+      '<div id="art-app"></div>' +
+      '<h3>All Tracks (' + allTracks.total + ')</h3>' +
+      '<div id="art-all"></div>';
+
+    var favEl = document.getElementById("art-fav");
+    favEl.innerHTML = renderTrackTable(art.favorite_tracks);
+    bindTrackTableEvents(favEl, art.favorite_tracks);
+
+    var ownEl = document.getElementById("art-own");
+    ownEl.innerHTML = renderAlbumTable(art.albums);
+    bindAlbumStarEvents(ownEl, art.albums);
+
+    var appEl = document.getElementById("art-app");
+    appEl.innerHTML = renderAlbumTable(art.appears_on);
+    bindAlbumStarEvents(appEl, art.appears_on);
+
+    var allEl = document.getElementById("art-all");
+    allEl.innerHTML = renderTrackTable(allTracks.items);
+    bindTrackTableEvents(allEl, allTracks.items);
+  }
+
+  async function viewPlaylists() {
+    var data = await apiFetch("/api/v1/playlists");
+    var rows = (data.items || []).map(function (pl) {
+      return '<tr>' +
+        '<td><a href="#/playlist/' + encodeURIComponent(pl.id) + '">' + esc(pl.name) + '</a></td>' +
+        '<td>' + esc(pl.comment || "") + '</td>' +
+        '<td>' + pl.track_count + '</td>' +
+        '<td><button type="button" data-pl-del="' + esc(pl.id) + '">Delete</button></td>' +
+      '</tr>';
+    }).join("");
+
+    app.innerHTML =
+      '<h2>Playlists</h2>' +
+      '<form id="f-pl-new" class="row">' +
+        '<input id="pl-name" type="text" placeholder="new playlist name..." required>' +
+        '<input id="pl-comment" type="text" placeholder="comment (optional)">' +
+        '<button type="submit">Create</button>' +
+      '</form>' +
+      '<table><thead><tr><th>Name</th><th>Comment</th><th>Tracks</th><th>Act</th></tr></thead><tbody>' +
+        (rows || '<tr><td colspan="4" class="muted">No playlists.</td></tr>') +
+      '</tbody></table>';
+
+    document.getElementById("f-pl-new").addEventListener("submit", function (ev) {
+      ev.preventDefault();
+      apiFetch("/api/v1/playlists", {
+        method: "POST",
+        body: JSON.stringify({
+          name: document.getElementById("pl-name").value.trim(),
+          comment: document.getElementById("pl-comment").value.trim()
+        })
+      }).then(function () { viewPlaylists(); }).catch(function (e) { setStatus(e.message, true); });
+    });
+    app.querySelectorAll("[data-pl-del]").forEach(function (el) {
+      el.addEventListener("click", function () {
+        if (!confirm("Delete playlist?")) return;
+        apiFetch("/api/v1/playlists/" + encodeURIComponent(el.getAttribute("data-pl-del")), {
+          method: "DELETE"
+        }).then(function () { viewPlaylists(); }).catch(function (e) { setStatus(e.message, true); });
+      });
+    });
+  }
+
+  async function viewPlaylistDetail(id) {
+    var pl = await apiFetch("/api/v1/playlists/" + encodeURIComponent(id));
+    app.innerHTML =
+      '<h2>' + esc(pl.name) + '</h2>' +
+      (pl.comment ? '<p class="muted">' + esc(pl.comment) + '</p>' : '') +
+      '<div class="row">' +
+        '<button type="button" id="pl-play">Play Playlist</button>' +
+        '<button type="button" id="pl-del">Delete Playlist</button>' +
+      '</div>' +
+      renderTrackTable(pl.tracks, { playlistId: pl.id });
+
+    bindTrackTableEvents(app, pl.tracks, { playlistId: pl.id });
+    document.getElementById("pl-play").addEventListener("click", function () { playList(pl.tracks, 0); });
+    document.getElementById("pl-del").addEventListener("click", function () {
+      if (!confirm("Delete playlist?")) return;
+      apiFetch("/api/v1/playlists/" + encodeURIComponent(pl.id), { method: "DELETE" })
+        .then(function () { location.hash = "#/playlists"; })
+        .catch(function (e) { setStatus(e.message, true); });
+    });
+  }
+
+  async function viewSearch(params) {
+    var q = params.get("q") || "";
+    var data = await apiFetch("/api/v1/search?q=" + encodeURIComponent(q) + "&limit=30");
+    document.getElementById("global-q").value = q;
+
+    var artRows = (data.artists || []).map(function (a) {
+      return '<li><a href="#/artist/' + encodeURIComponent(a.id) + '">' + esc(a.name) + '</a> (' + a.album_count + ' / ' + a.appears_on_count + ')</li>';
+    }).join("");
+
+    app.innerHTML =
+      '<h2>Search: ' + esc(q) + '</h2>' +
+      '<h3>Artists (' + data.artists.length + ')</h3>' +
+      (artRows ? '<ul>' + artRows + '</ul>' : '<p class="muted">No artists.</p>') +
+      '<h3>Albums (' + data.albums.length + ')</h3>' +
+      '<div id="sr-alb"></div>' +
+      '<h3>Tracks (' + data.tracks.length + ')</h3>' +
+      '<div id="sr-trk"></div>';
+
+    var albEl = document.getElementById("sr-alb");
+    albEl.innerHTML = renderAlbumTable(data.albums);
+    bindAlbumStarEvents(albEl, data.albums);
+
+    var trkEl = document.getElementById("sr-trk");
+    trkEl.innerHTML = renderTrackTable(data.tracks);
+    bindTrackTableEvents(trkEl, data.tracks);
+  }
+
+  async function route() {
+    setStatus("");
+    var raw = (location.hash || "#/tracks").slice(1);
+    var qIdx = raw.indexOf("?");
+    var path = qIdx >= 0 ? raw.slice(0, qIdx) : raw;
+    var params = new URLSearchParams(qIdx >= 0 ? raw.slice(qIdx + 1) : "");
+
+    try {
+      if (path === "/" || path === "/tracks") return await viewTracks(params);
+      if (path === "/albums") return await viewAlbums(params);
+      if (path.indexOf("/album/") === 0) return await viewAlbumDetail(decodeURIComponent(path.slice(7)));
+      if (path === "/artists") return await viewArtists(params);
+      if (path.indexOf("/artist/") === 0) return await viewArtistDetail(decodeURIComponent(path.slice(8)));
+      if (path === "/playlists") return await viewPlaylists();
+      if (path.indexOf("/playlist/") === 0) return await viewPlaylistDetail(decodeURIComponent(path.slice(10)));
+      if (path === "/search") return await viewSearch(params);
+      return await viewTracks(params);
+    } catch (e) {
+      app.innerHTML = '<p class="err">Error: ' + esc(e.message) + '</p>';
+    }
+  }
+
+  document.getElementById("btn-prev").addEventListener("click", playPrev);
+  document.getElementById("btn-play").addEventListener("click", function () {
+    if (audio.paused) audio.play().catch(function () {});
+    else audio.pause();
+  });
+  document.getElementById("btn-next").addEventListener("click", function () { playNext(true); });
+  npStar.addEventListener("click", function () {
+    if (!state.currentTrack) return;
+    toggleStarTrack(state.currentTrack, npStar).catch(function (e) { setStatus(e.message, true); });
+  });
+  chkShuffle.addEventListener("change", function () { state.shuffle = chkShuffle.checked; });
+  chkMp3.addEventListener("change", function () {
+    state.mp3Mode = chkMp3.checked;
+    localStorage.setItem(MP3_KEY, state.mp3Mode ? "1" : "0");
+    if (state.currentTrack) {
+      var t = audio.currentTime || 0;
+      var wasPlaying = !audio.paused;
+      audio.src = streamUrlFor(state.currentTrack);
+      audio.currentTime = t;
+      if (wasPlaying) audio.play().catch(function () {});
+    }
+  });
+  document.getElementById("btn-toggle-queue").addEventListener("click", function () {
+    queuePanel.classList.toggle("hidden");
+  });
+  document.getElementById("btn-clear-queue").addEventListener("click", function () {
+    state.queue = [];
+    state.queueIndex = -1;
+    renderQueue();
+  });
+  queueBody.addEventListener("click", function (ev) {
+    var p = ev.target.getAttribute("data-qplay");
+    var d = ev.target.getAttribute("data-qdel");
+    if (p != null) playTrackAt(Number(p));
+    if (d != null) {
+      var idx = Number(d);
+      state.queue.splice(idx, 1);
+      if (idx < state.queueIndex) state.queueIndex--;
+      else if (idx === state.queueIndex) state.queueIndex = -1;
+      renderQueue();
+    }
+  });
+  audio.addEventListener("ended", function () {
+    if (state.currentTrack) postEvent(state.currentTrack.id, "full_listen", audio.duration || audio.currentTime);
+    playNext(false);
+  });
+  document.getElementById("global-search").addEventListener("submit", function (ev) {
+    ev.preventDefault();
+    var q = document.getElementById("global-q").value.trim();
+    location.hash = "#/search?q=" + encodeURIComponent(q);
+  });
+  document.getElementById("btn-token").addEventListener("click", function () {
+    var cur = getToken();
+    var next = prompt("API Token (leave empty to clear):", cur);
+    if (next === null) return;
+    if (next.trim()) localStorage.setItem(TOKEN_KEY, next.trim());
+    else localStorage.removeItem(TOKEN_KEY);
+    route();
+  });
+
+  window.addEventListener("hashchange", route);
+  renderQueue();
+  route();
+})();
+</script>
+</body>
+</html>

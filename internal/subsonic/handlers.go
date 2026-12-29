@@ -10,17 +10,16 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/google/uuid"
 
 	"razhintify/internal/audiotags"
 	"razhintify/internal/domain"
+	"razhintify/internal/resolver"
 )
 
 func currentSubsonicUser(r *http.Request) string {
@@ -64,96 +63,29 @@ func (s *Server) handleGetMusicFolders(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// loadLibraryIndex builds a globally consistent LibraryIndex from all tracks and artist exceptions.
+func (s *Server) loadLibraryIndex(ctx context.Context) (*LibraryIndex, error) {
+	tracks, err := s.store.ListAllTracks(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var exceptions []string
+	if exRepo, ok := s.store.(domain.ArtistExceptionRepository); ok {
+		if exList, exErr := exRepo.ListArtistExceptions(ctx); exErr == nil {
+			exceptions = exList
+		}
+	}
+	return BuildLibraryIndex(tracks, exceptions), nil
+}
+
 // buildLibraryViews aggregates tracks into artist and album indexes.
 func buildLibraryViews(tracks []domain.Track) (
 	artists []ArtistID3,
 	artistAlbums map[string][]AlbumID3,
 	albums []AlbumWithSongsID3,
 ) {
-	artistMap := make(map[string]*ArtistID3)
-	artistAlbumSet := make(map[string]map[string]struct{})
-	albumMap := make(map[string]*AlbumWithSongsID3)
-	albumArtists := resolveAlbumArtists(tracks)
-
-	for _, t := range tracks {
-		albArtist := albumArtists[t.ID]
-		song := trackToChildSongWithAlbumArtist(t, albArtist)
-		artID := song.ArtistID
-		albID := song.AlbumID
-
-		if _, ok := artistMap[artID]; !ok {
-			artistMap[artID] = &ArtistID3{
-				ID:       artID,
-				Name:     albArtist,
-				CoverArt: song.CoverArt,
-			}
-			artistAlbumSet[artID] = make(map[string]struct{})
-		}
-		if _, ok := artistAlbumSet[artID][albID]; !ok {
-			artistAlbumSet[artID][albID] = struct{}{}
-			artistMap[artID].AlbumCount++
-		}
-
-		alb, ok := albumMap[albID]
-		if !ok {
-			alb = &AlbumWithSongsID3{
-				ID:       albID,
-				Name:     song.Album,
-				Artist:   albArtist,
-				ArtistID: artID,
-				CoverArt: song.CoverArt,
-				Created:  song.Created,
-				Song:     make([]ChildSong, 0),
-			}
-			albumMap[albID] = alb
-		} else if strings.EqualFold(stripFeatSuffix(t.Artist), albArtist) {
-			alb.CoverArt = song.CoverArt
-		}
-		alb.Song = append(alb.Song, song)
-		alb.SongCount++
-		alb.Duration += song.Duration
-	}
-
-	artists = make([]ArtistID3, 0, len(artistMap))
-	for _, a := range artistMap {
-		artists = append(artists, *a)
-	}
-	sort.Slice(artists, func(i, j int) bool {
-		return strings.ToLower(artists[i].Name) < strings.ToLower(artists[j].Name)
-	})
-
-	albums = make([]AlbumWithSongsID3, 0, len(albumMap))
-	artistAlbums = make(map[string][]AlbumID3)
-	for _, alb := range albumMap {
-		sort.Slice(alb.Song, func(i, j int) bool {
-			if alb.Song[i].Track != alb.Song[j].Track {
-				return alb.Song[i].Track < alb.Song[j].Track
-			}
-			return strings.ToLower(alb.Song[i].Title) < strings.ToLower(alb.Song[j].Title)
-		})
-		albums = append(albums, *alb)
-		artistAlbums[alb.ArtistID] = append(artistAlbums[alb.ArtistID], AlbumID3{
-			ID:        alb.ID,
-			Name:      alb.Name,
-			Artist:    alb.Artist,
-			ArtistID:  alb.ArtistID,
-			CoverArt:  alb.CoverArt,
-			SongCount: alb.SongCount,
-			Duration:  alb.Duration,
-			Created:   alb.Created,
-		})
-	}
-	sort.Slice(albums, func(i, j int) bool {
-		return strings.ToLower(albums[i].Name) < strings.ToLower(albums[j].Name)
-	})
-	for artID := range artistAlbums {
-		albs := artistAlbums[artID]
-		sort.Slice(albs, func(i, j int) bool {
-			return strings.ToLower(albs[i].Name) < strings.ToLower(albs[j].Name)
-		})
-		artistAlbums[artID] = albs
-	}
-	return artists, artistAlbums, albums
+	idx := BuildLibraryIndex(tracks, nil)
+	return idx.Artists, idx.ArtistAlbums, idx.Albums
 }
 
 func indexBucket(name string) string {
@@ -169,12 +101,12 @@ func indexBucket(name string) string {
 }
 
 func (s *Server) handleGetIndexes(w http.ResponseWriter, r *http.Request) {
-	tracks, err := s.store.ListAllTracks(s.ctx(r))
+	idx, err := s.loadLibraryIndex(s.ctx(r))
 	if err != nil {
 		s.writeError(w, r, 0, err.Error())
 		return
 	}
-	artists, _, _ := buildLibraryViews(tracks)
+	artists := idx.Artists
 	buckets := make(map[string][]IndexArtist)
 	for _, a := range artists {
 		b := indexBucket(a.Name)
@@ -205,31 +137,30 @@ func (s *Server) handleGetIndexes(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleGetMusicDirectory(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimSpace(r.FormValue("id"))
-	tracks, err := s.store.ListAllTracks(s.ctx(r))
+	idx, err := s.loadLibraryIndex(s.ctx(r))
 	if err != nil {
 		s.writeError(w, r, 0, err.Error())
 		return
 	}
-	_, _, albums := buildLibraryViews(tracks)
-	for _, alb := range albums {
-		if alb.ID == id {
-			s.writeOK(w, r, SubsonicResponse{
-				Directory: &Directory{
-					ID:    alb.ID,
-					Name:  alb.Name,
-					Child: alb.Song,
-				},
-			})
-			return
-		}
+	if alb, ok := idx.AlbumsByID[id]; ok {
+		s.writeOK(w, r, SubsonicResponse{
+			Directory: &Directory{
+				ID:    alb.ID,
+				Name:  alb.Name,
+				Child: alb.Song,
+			},
+		})
+		return
 	}
 	children := make([]ChildSong, 0)
-	for _, t := range tracks {
-		song := trackToChildSong(t)
-		if song.ArtistID == id || t.ID == id {
+	for _, song := range idx.SongsByID {
+		if song.ID == id || song.ArtistID == id || songHasArtistID(song, id) {
 			children = append(children, song)
 		}
 	}
+	sort.Slice(children, func(i, j int) bool {
+		return strings.ToLower(children[i].Title) < strings.ToLower(children[j].Title)
+	})
 	s.writeOK(w, r, SubsonicResponse{
 		Directory: &Directory{
 			ID:    id,
@@ -239,13 +170,27 @@ func (s *Server) handleGetMusicDirectory(w http.ResponseWriter, r *http.Request)
 	})
 }
 
+func songHasArtistID(song ChildSong, artID string) bool {
+	for _, ref := range song.Artists {
+		if ref.ID == artID {
+			return true
+		}
+	}
+	for _, ref := range song.AlbumArtists {
+		if ref.ID == artID {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Server) handleGetArtists(w http.ResponseWriter, r *http.Request) {
-	tracks, err := s.store.ListAllTracks(s.ctx(r))
+	idx, err := s.loadLibraryIndex(s.ctx(r))
 	if err != nil {
 		s.writeError(w, r, 0, err.Error())
 		return
 	}
-	artists, _, _ := buildLibraryViews(tracks)
+	artists := idx.Artists
 	buckets := make(map[string][]ArtistID3)
 	for _, a := range artists {
 		b := indexBucket(a.Name)
@@ -275,35 +220,32 @@ func (s *Server) handleGetArtist(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, r, 10, "missing id parameter")
 		return
 	}
-	tracks, err := s.store.ListAllTracks(s.ctx(r))
+	idx, err := s.loadLibraryIndex(s.ctx(r))
 	if err != nil {
 		s.writeError(w, r, 0, err.Error())
 		return
 	}
-	artists, artistAlbums, _ := buildLibraryViews(tracks)
 	starredAlbums, _ := s.store.ListStarredAlbums(s.ctx(r))
-	for _, a := range artists {
-		if a.ID == id {
-			albs := artistAlbums[id]
-			if albs == nil {
-				albs = make([]AlbumID3, 0)
-			}
-			for i := range albs {
-				if ts, ok := starredAlbums[albs[i].ID]; ok {
-					albs[i].Starred = formatSubsonicTime(ts)
-				}
-			}
-			s.writeOK(w, r, SubsonicResponse{
-				Artist: &ArtistWithAlbums{
-					ID:         a.ID,
-					Name:       a.Name,
-					CoverArt:   a.CoverArt,
-					AlbumCount: len(albs),
-					Album:      albs,
-				},
-			})
-			return
+	if a, ok := idx.ArtistsByID[id]; ok {
+		albs := append([]AlbumID3(nil), idx.ArtistAlbums[id]...)
+		if albs == nil {
+			albs = make([]AlbumID3, 0)
 		}
+		for i := range albs {
+			if ts, ok := starredAlbums[albs[i].ID]; ok {
+				albs[i].Starred = formatSubsonicTime(ts)
+			}
+		}
+		s.writeOK(w, r, SubsonicResponse{
+			Artist: &ArtistWithAlbums{
+				ID:         a.ID,
+				Name:       a.Name,
+				CoverArt:   a.CoverArt,
+				AlbumCount: len(albs),
+				Album:      albs,
+			},
+		})
+		return
 	}
 	s.writeError(w, r, 70, "artist not found")
 }
@@ -314,43 +256,57 @@ func (s *Server) handleGetAlbum(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, r, 10, "missing id parameter")
 		return
 	}
-	tracks, err := s.store.ListAllTracks(s.ctx(r))
+	idx, err := s.loadLibraryIndex(s.ctx(r))
 	if err != nil {
 		s.writeError(w, r, 0, err.Error())
 		return
 	}
-	_, _, albums := buildLibraryViews(tracks)
 	starredAlbums, _ := s.store.ListStarredAlbums(s.ctx(r))
-	for _, alb := range albums {
-		if alb.ID == id {
-			if ts, ok := starredAlbums[alb.ID]; ok {
-				alb.Starred = formatSubsonicTime(ts)
-			}
-			s.writeOK(w, r, SubsonicResponse{Album: &alb})
-			return
+	if alb, ok := idx.AlbumsByID[id]; ok {
+		if ts, ok := starredAlbums[alb.ID]; ok {
+			alb.Starred = formatSubsonicTime(ts)
 		}
+		s.writeOK(w, r, SubsonicResponse{Album: &alb})
+		return
 	}
 
 	// Fallback if client requested a single track or src_ candidate ID as albumId.
 	canonicalID := s.resolveCanonicalID(id)
-	for _, t := range tracks {
-		if t.ID == canonicalID || t.ID == id {
-			song := trackToChildSong(t)
-			s.writeOK(w, r, SubsonicResponse{
-				Album: &AlbumWithSongsID3{
-					ID:        id,
-					Name:      song.Album,
-					Artist:    song.Artist,
-					ArtistID:  song.ArtistID,
-					CoverArt:  song.CoverArt,
-					SongCount: 1,
-					Duration:  song.Duration,
-					Created:   song.Created,
-					Song:      []ChildSong{song},
-				},
-			})
-			return
-		}
+	if song, ok := idx.SongsByID[canonicalID]; ok {
+		s.writeOK(w, r, SubsonicResponse{
+			Album: &AlbumWithSongsID3{
+				ID:            id,
+				Name:          song.Album,
+				Artist:        song.DisplayAlbumArtist,
+				ArtistID:      song.ArtistID,
+				Artists:       song.AlbumArtists,
+				DisplayArtist: song.DisplayAlbumArtist,
+				CoverArt:      song.CoverArt,
+				SongCount:     1,
+				Duration:      song.Duration,
+				Created:       song.Created,
+				Song:          []ChildSong{song},
+			},
+		})
+		return
+	}
+	if song, ok := idx.SongsByID[id]; ok {
+		s.writeOK(w, r, SubsonicResponse{
+			Album: &AlbumWithSongsID3{
+				ID:            id,
+				Name:          song.Album,
+				Artist:        song.DisplayAlbumArtist,
+				ArtistID:      song.ArtistID,
+				Artists:       song.AlbumArtists,
+				DisplayArtist: song.DisplayAlbumArtist,
+				CoverArt:      song.CoverArt,
+				SongCount:     1,
+				Duration:      song.Duration,
+				Created:       song.Created,
+				Song:          []ChildSong{song},
+			},
+		})
+		return
 	}
 	if cand, ok := s.getCandidate(id); ok {
 		song := candidateToChildSong(id, cand)
@@ -391,12 +347,12 @@ func paginateRange(total, offset, size int) (int, int) {
 
 func (s *Server) handleGetAlbumList(w http.ResponseWriter, r *http.Request) {
 	ctx := s.ctx(r)
-	tracks, err := s.store.ListAllTracks(ctx)
+	idx, err := s.loadLibraryIndex(ctx)
 	if err != nil {
 		s.writeError(w, r, 0, err.Error())
 		return
 	}
-	_, _, albums := buildLibraryViews(tracks)
+	albums := idx.Albums
 	starredAlbums, _ := s.store.ListStarredAlbums(ctx)
 	if strings.EqualFold(strings.TrimSpace(r.FormValue("type")), "starred") {
 		filtered := make([]AlbumWithSongsID3, 0, len(starredAlbums))
@@ -435,12 +391,12 @@ func (s *Server) handleGetAlbumList(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleGetAlbumList2(w http.ResponseWriter, r *http.Request) {
-	tracks, err := s.store.ListAllTracks(s.ctx(r))
+	idx, err := s.loadLibraryIndex(s.ctx(r))
 	if err != nil {
 		s.writeError(w, r, 0, err.Error())
 		return
 	}
-	_, _, albums := buildLibraryViews(tracks)
+	albums := idx.Albums
 	starredAlbums, _ := s.store.ListStarredAlbums(s.ctx(r))
 	if strings.EqualFold(strings.TrimSpace(r.FormValue("type")), "starred") {
 		filtered := make([]AlbumWithSongsID3, 0, len(starredAlbums))
@@ -462,15 +418,17 @@ func (s *Server) handleGetAlbumList2(w http.ResponseWriter, r *http.Request) {
 			starredStr = formatSubsonicTime(ts)
 		}
 		items = append(items, AlbumID3{
-			ID:        alb.ID,
-			Name:      alb.Name,
-			Artist:    alb.Artist,
-			ArtistID:  alb.ArtistID,
-			CoverArt:  alb.CoverArt,
-			SongCount: alb.SongCount,
-			Duration:  alb.Duration,
-			Created:   alb.Created,
-			Starred:   starredStr,
+			ID:            alb.ID,
+			Name:          alb.Name,
+			Artist:        alb.Artist,
+			ArtistID:      alb.ArtistID,
+			Artists:       alb.Artists,
+			DisplayArtist: alb.DisplayArtist,
+			CoverArt:      alb.CoverArt,
+			SongCount:     alb.SongCount,
+			Duration:      alb.Duration,
+			Created:       alb.Created,
+			Starred:       starredStr,
 		})
 	}
 	s.writeOK(w, r, SubsonicResponse{AlbumList2: &AlbumList2{Album: items}})
@@ -483,14 +441,13 @@ func (s *Server) handleGetSong(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	canonicalID := s.resolveCanonicalID(id)
-	t, err := s.store.GetTrackByID(s.ctx(r), canonicalID)
-	if err == nil {
-		song := trackToChildSong(*t)
-		s.writeOK(w, r, SubsonicResponse{Song: &song})
+	idx, err := s.loadLibraryIndex(s.ctx(r))
+	if err != nil {
+		s.writeError(w, r, 0, err.Error())
 		return
 	}
-	if !errors.Is(err, domain.ErrTrackNotFound) {
-		s.writeError(w, r, 0, err.Error())
+	if song, ok := idx.SongsByID[canonicalID]; ok {
+		s.writeOK(w, r, SubsonicResponse{Song: &song})
 		return
 	}
 	if cand, ok := s.getCandidate(id); ok {
@@ -535,6 +492,7 @@ func slicePageRange(total, offset, count int) (int, int) {
 }
 
 func (s *Server) handleSearch3(w http.ResponseWriter, r *http.Request) {
+	ctx := s.ctx(r)
 	query := strings.TrimSpace(r.FormValue("query"))
 	songCount := parseCountParam(r, "songCount", 20)
 	songOffset := parseOffsetParam(r, "songOffset")
@@ -543,43 +501,94 @@ func (s *Server) handleSearch3(w http.ResponseWriter, r *http.Request) {
 	artistCount := parseCountParam(r, "artistCount", 20)
 	artistOffset := parseOffsetParam(r, "artistOffset")
 
-	tracks, err := s.store.ListAllTracks(s.ctx(r))
+	tracks, err := s.store.ListAllTracks(ctx)
+	if err != nil {
+		s.writeError(w, r, 0, err.Error())
+		return
+	}
+	idx, err := s.loadLibraryIndex(ctx)
 	if err != nil {
 		s.writeError(w, r, 0, err.Error())
 		return
 	}
 
 	qLower := strings.ToLower(strings.Trim(query, `"'`))
-	localByID := make(map[string]domain.Track, len(tracks))
 	matchedTracks := make([]domain.Track, 0)
+	matchedArtistIDs := make(map[string]struct{})
+	matchedAlbumIDs := make(map[string]struct{})
 
 	for _, t := range tracks {
-		localByID[t.ID] = t
-		if qLower == "" ||
+		song, hasSong := idx.SongsByID[t.ID]
+		matched := qLower == "" ||
 			strings.Contains(strings.ToLower(t.Title), qLower) ||
 			strings.Contains(strings.ToLower(t.Artist), qLower) ||
-			strings.Contains(strings.ToLower(t.Album), qLower) {
+			strings.Contains(strings.ToLower(t.Album), qLower) ||
+			strings.Contains(strings.ToLower(t.AlbumArtist), qLower)
+		if !matched && hasSong {
+			for _, ref := range song.Artists {
+				if strings.Contains(strings.ToLower(ref.Name), qLower) {
+					matched = true
+					break
+				}
+			}
+		}
+		if matched {
 			matchedTracks = append(matchedTracks, t)
+			if hasSong {
+				if song.ArtistID != "" {
+					matchedArtistIDs[song.ArtistID] = struct{}{}
+				}
+				for _, ref := range song.Artists {
+					matchedArtistIDs[ref.ID] = struct{}{}
+				}
+				for _, ref := range song.AlbumArtists {
+					matchedArtistIDs[ref.ID] = struct{}{}
+				}
+				if song.AlbumID != "" {
+					matchedAlbumIDs[song.AlbumID] = struct{}{}
+				}
+			}
 		}
 	}
 
-	albumArtists := resolveAlbumArtists(tracks)
 	sStart, sEnd := slicePageRange(len(matchedTracks), songOffset, songCount)
 	songs := make([]ChildSong, 0, sEnd-sStart)
 	for _, t := range matchedTracks[sStart:sEnd] {
-		songs = append(songs, trackToChildSongWithAlbumArtist(t, albumArtists[t.ID]))
+		if song, ok := idx.SongsByID[t.ID]; ok {
+			songs = append(songs, song)
+		}
 	}
 
 	// Only real library tracks populate artists and albums; external src_ candidates never pollute them.
-	allArtists, _, allAlbums := buildLibraryViews(matchedTracks)
-	aStart, aEnd := slicePageRange(len(allArtists), artistOffset, artistCount)
+	filteredArtists := make([]ArtistID3, 0, len(idx.Artists))
+	for _, a := range idx.Artists {
+		if qLower == "" || strings.Contains(strings.ToLower(a.Name), qLower) {
+			filteredArtists = append(filteredArtists, a)
+			continue
+		}
+		if _, ok := matchedArtistIDs[a.ID]; ok {
+			filteredArtists = append(filteredArtists, a)
+		}
+	}
+	aStart, aEnd := slicePageRange(len(filteredArtists), artistOffset, artistCount)
 	artists := make([]ArtistID3, 0, aEnd-aStart)
-	artists = append(artists, allArtists[aStart:aEnd]...)
+	artists = append(artists, filteredArtists[aStart:aEnd]...)
 
-	starredAlbums, _ := s.store.ListStarredAlbums(s.ctx(r))
-	filteredAlbums := make([]AlbumID3, 0, len(allAlbums))
-	for _, alb := range allAlbums {
+	starredAlbums, _ := s.store.ListStarredAlbums(ctx)
+	filteredAlbums := make([]AlbumID3, 0, len(idx.Albums))
+	for _, alb := range idx.Albums {
 		if alb.Name == "" || alb.Name == "Singles" {
+			continue
+		}
+		albMatched := qLower == "" ||
+			strings.Contains(strings.ToLower(alb.Name), qLower) ||
+			strings.Contains(strings.ToLower(alb.Artist), qLower)
+		if !albMatched {
+			if _, ok := matchedAlbumIDs[alb.ID]; ok {
+				albMatched = true
+			}
+		}
+		if !albMatched {
 			continue
 		}
 		starredStr := ""
@@ -587,15 +596,17 @@ func (s *Server) handleSearch3(w http.ResponseWriter, r *http.Request) {
 			starredStr = formatSubsonicTime(ts)
 		}
 		filteredAlbums = append(filteredAlbums, AlbumID3{
-			ID:        alb.ID,
-			Name:      alb.Name,
-			Artist:    alb.Artist,
-			ArtistID:  alb.ArtistID,
-			CoverArt:  alb.CoverArt,
-			SongCount: alb.SongCount,
-			Duration:  alb.Duration,
-			Created:   alb.Created,
-			Starred:   starredStr,
+			ID:            alb.ID,
+			Name:          alb.Name,
+			Artist:        alb.Artist,
+			ArtistID:      alb.ArtistID,
+			Artists:       alb.Artists,
+			DisplayArtist: alb.DisplayArtist,
+			CoverArt:      alb.CoverArt,
+			SongCount:     alb.SongCount,
+			Duration:      alb.Duration,
+			Created:       alb.Created,
+			Starred:       starredStr,
 		})
 	}
 	albStart, albEnd := slicePageRange(len(filteredAlbums), albumOffset, albumCount)
@@ -603,7 +614,7 @@ func (s *Server) handleSearch3(w http.ResponseWriter, r *http.Request) {
 	albumID3s = append(albumID3s, filteredAlbums[albStart:albEnd]...)
 
 	if qLower != "" && songOffset == 0 && s.resolver != nil && len(songs) < songCount {
-		cands, searchErr := s.resolver.Search(s.ctx(r), strings.Trim(query, `"'`))
+		cands, searchErr := s.resolver.Search(ctx, strings.Trim(query, `"'`))
 		if searchErr != nil {
 			log.Printf("[Subsonic] search3 resolver error for %q: %v", query, searchErr)
 		} else {
@@ -619,8 +630,8 @@ func (s *Server) handleSearch3(w http.ResponseWriter, r *http.Request) {
 				if _, already := seen[canonicalID]; already {
 					continue
 				}
-				if t, exists := localByID[canonicalID]; exists {
-					songs = append(songs, trackToChildSong(t))
+				if song, exists := idx.SongsByID[canonicalID]; exists {
+					songs = append(songs, song)
 					seen[canonicalID] = struct{}{}
 					continue
 				}
@@ -881,6 +892,12 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 			if existingTrack.Album != "" {
 				track.Album = existingTrack.Album
 			}
+			if existingTrack.AlbumArtist != "" {
+				track.AlbumArtist = existingTrack.AlbumArtist
+			}
+			if len(existingTrack.Artists) > 0 {
+				track.Artists = existingTrack.Artists
+			}
 			if existingTrack.Genre != "" {
 				track.Genre = existingTrack.Genre
 			}
@@ -1098,17 +1115,6 @@ func (s *Server) fetchAndCacheCover(ctx context.Context, id, canonicalID, coverU
 	return imgBytes, true
 }
 
-var candidatePenaltyKeywords = []string{
-	"live",
-	"cover",
-	"remix",
-	"nightcore",
-	"slowed",
-	"8d",
-	"karaoke",
-	"instrumental",
-}
-
 func pickBestCandidate(cands []domain.AudioCandidate, target domain.Track) (domain.AudioCandidate, bool) {
 	return PickBestCandidate(cands, target)
 }
@@ -1123,114 +1129,9 @@ func PickBestCandidate(cands []domain.AudioCandidate, target domain.Track) (doma
 	return ranked[0], true
 }
 
-// RankCandidates filters out non-downloadable metadata-only candidates (such as Deezer
-// without a direct DownloadURL) and sorts the remaining candidates best-first.
+// RankCandidates filters out non-downloadable metadata-only candidates and sorts the remaining best-first.
 func RankCandidates(cands []domain.AudioCandidate, target domain.Track) []domain.AudioCandidate {
-	var valid []domain.AudioCandidate
-	for _, c := range cands {
-		if c.WebpageURL == "" && c.DownloadURL == "" {
-			continue
-		}
-		if c.Provider == domain.SourceDeezer && strings.TrimSpace(c.DownloadURL) == "" {
-			continue
-		}
-		valid = append(valid, c)
-	}
-	if len(valid) == 0 {
-		return nil
-	}
-
-	targetTokens := tokenizeLowerWords(target.Title)
-	targetTitle := strings.ToLower(strings.TrimSpace(target.Title))
-	targetArtist := strings.ToLower(strings.TrimSpace(target.Artist))
-
-	type scored struct {
-		cand  domain.AudioCandidate
-		score int
-	}
-	items := make([]scored, 0, len(valid))
-	for _, c := range valid {
-		items = append(items, scored{
-			cand:  c,
-			score: scoreCandidate(c, target, targetTokens, targetTitle, targetArtist),
-		})
-	}
-	sort.SliceStable(items, func(i, j int) bool {
-		return items[i].score > items[j].score
-	})
-
-	out := make([]domain.AudioCandidate, len(items))
-	for i, it := range items {
-		out[i] = it.cand
-	}
-	return out
-}
-
-func scoreCandidate(
-	c domain.AudioCandidate,
-	target domain.Track,
-	targetTokens map[string]struct{},
-	targetTitle, targetArtist string,
-) int {
-	score := 0
-	if c.Provider == domain.SourceYouTube {
-		score += 15
-	}
-
-	candTokens := tokenizeLowerWords(c.Title)
-	for _, kw := range candidatePenaltyKeywords {
-		if _, inCand := candTokens[kw]; inCand {
-			if _, inTarget := targetTokens[kw]; !inTarget {
-				score -= 50
-			}
-		}
-	}
-
-	if target.DurationSec > 0 && c.DurationSec > 0 {
-		diff := c.DurationSec - target.DurationSec
-		if diff < 0 {
-			diff = -diff
-		}
-		switch {
-		case diff <= 10:
-			score += 50 + (10 - diff)
-		case diff <= 20:
-			score += 20 + (20 - diff)
-		case diff > 60:
-			score -= 20
-		}
-	}
-
-	candTitle := strings.ToLower(strings.TrimSpace(c.Title))
-	candArtist := strings.ToLower(strings.TrimSpace(c.Artist))
-
-	if targetTitle != "" {
-		if candTitle == targetTitle {
-			score += 30
-		} else if strings.Contains(candTitle, targetTitle) {
-			score += 15
-		}
-	}
-	if targetArtist != "" {
-		if candArtist == targetArtist {
-			score += 25
-		} else if strings.Contains(candArtist, targetArtist) || strings.Contains(candTitle, targetArtist) {
-			score += 15
-		}
-	}
-
-	return score
-}
-
-func tokenizeLowerWords(s string) map[string]struct{} {
-	words := strings.FieldsFunc(strings.ToLower(s), func(r rune) bool {
-		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
-	})
-	set := make(map[string]struct{}, len(words))
-	for _, w := range words {
-		set[w] = struct{}{}
-	}
-	return set
+	return resolver.RankCandidates(cands, target)
 }
 
 func (s *Server) resolveLocalAudioFile(ctx context.Context, trackID string) string {
@@ -1302,16 +1203,17 @@ func (s *Server) handleStar(w http.ResponseWriter, r *http.Request, starred bool
 	}
 
 	if len(artistIDs) > 0 {
-		tracks, err := s.store.ListAllTracks(ctx)
+		idx, err := s.loadLibraryIndex(ctx)
 		if err != nil {
 			s.writeError(w, r, 0, err.Error())
 			return
 		}
-		albumArtists := resolveAlbumArtists(tracks)
-		for _, t := range tracks {
-			song := trackToChildSongWithAlbumArtist(t, albumArtists[t.ID])
-			if slices.Contains(artistIDs, song.ArtistID) {
-				_ = s.store.SetTrackStarred(ctx, t.ID, starred)
+		for tid, song := range idx.SongsByID {
+			for _, artID := range artistIDs {
+				if song.ArtistID == artID || songHasArtistID(song, artID) {
+					_ = s.store.SetTrackStarred(ctx, tid, starred)
+					break
+				}
 			}
 		}
 	}
@@ -1321,6 +1223,11 @@ func (s *Server) handleStar(w http.ResponseWriter, r *http.Request, starred bool
 
 func (s *Server) handleGetStarred(w http.ResponseWriter, r *http.Request) {
 	ctx := s.ctx(r)
+	idx, err := s.loadLibraryIndex(ctx)
+	if err != nil {
+		s.writeError(w, r, 0, err.Error())
+		return
+	}
 	tracks, err := s.store.ListStarredTracks(ctx)
 	if err != nil {
 		s.writeError(w, r, 0, err.Error())
@@ -1328,30 +1235,29 @@ func (s *Server) handleGetStarred(w http.ResponseWriter, r *http.Request) {
 	}
 	songs := make([]ChildSong, 0, len(tracks))
 	for _, t := range tracks {
-		songs = append(songs, trackToChildSong(t))
+		if song, ok := idx.SongsByID[t.ID]; ok {
+			songs = append(songs, song)
+		}
 	}
 
 	starredAlbums := make([]ChildSong, 0)
 	if starredAlbumMap, albErr := s.store.ListStarredAlbums(ctx); albErr == nil && len(starredAlbumMap) > 0 {
-		if allTracks, tErr := s.store.ListAllTracks(ctx); tErr == nil {
-			_, _, albums := buildLibraryViews(allTracks)
-			for _, alb := range albums {
-				if ts, ok := starredAlbumMap[alb.ID]; ok {
-					starredAlbums = append(starredAlbums, ChildSong{
-						ID:        alb.ID,
-						IsDir:     true,
-						Title:     alb.Name,
-						Album:     alb.Name,
-						Artist:    alb.Artist,
-						CoverArt:  alb.CoverArt,
-						SongCount: alb.SongCount,
-						Duration:  alb.Duration,
-						Created:   alb.Created,
-						AlbumID:   alb.ID,
-						ArtistID:  alb.ArtistID,
-						Starred:   formatSubsonicTime(ts),
-					})
-				}
+		for albID, ts := range starredAlbumMap {
+			if alb, ok := idx.AlbumsByID[albID]; ok {
+				starredAlbums = append(starredAlbums, ChildSong{
+					ID:        alb.ID,
+					IsDir:     true,
+					Title:     alb.Name,
+					Album:     alb.Name,
+					Artist:    alb.Artist,
+					CoverArt:  alb.CoverArt,
+					SongCount: alb.SongCount,
+					Duration:  alb.Duration,
+					Created:   alb.Created,
+					AlbumID:   alb.ID,
+					ArtistID:  alb.ArtistID,
+					Starred:   formatSubsonicTime(ts),
+				})
 			}
 		}
 	}
@@ -1367,6 +1273,11 @@ func (s *Server) handleGetStarred(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleGetStarred2(w http.ResponseWriter, r *http.Request) {
 	ctx := s.ctx(r)
+	idx, err := s.loadLibraryIndex(ctx)
+	if err != nil {
+		s.writeError(w, r, 0, err.Error())
+		return
+	}
 	tracks, err := s.store.ListStarredTracks(ctx)
 	if err != nil {
 		s.writeError(w, r, 0, err.Error())
@@ -1374,27 +1285,28 @@ func (s *Server) handleGetStarred2(w http.ResponseWriter, r *http.Request) {
 	}
 	songs := make([]ChildSong, 0, len(tracks))
 	for _, t := range tracks {
-		songs = append(songs, trackToChildSong(t))
+		if song, ok := idx.SongsByID[t.ID]; ok {
+			songs = append(songs, song)
+		}
 	}
 
 	starredAlbums := make([]AlbumID3, 0)
 	if starredAlbumMap, albErr := s.store.ListStarredAlbums(ctx); albErr == nil && len(starredAlbumMap) > 0 {
-		if allTracks, tErr := s.store.ListAllTracks(ctx); tErr == nil {
-			_, _, albums := buildLibraryViews(allTracks)
-			for _, alb := range albums {
-				if ts, ok := starredAlbumMap[alb.ID]; ok {
-					starredAlbums = append(starredAlbums, AlbumID3{
-						ID:        alb.ID,
-						Name:      alb.Name,
-						Artist:    alb.Artist,
-						ArtistID:  alb.ArtistID,
-						CoverArt:  alb.CoverArt,
-						SongCount: alb.SongCount,
-						Duration:  alb.Duration,
-						Created:   alb.Created,
-						Starred:   formatSubsonicTime(ts),
-					})
-				}
+		for albID, ts := range starredAlbumMap {
+			if alb, ok := idx.AlbumsByID[albID]; ok {
+				starredAlbums = append(starredAlbums, AlbumID3{
+					ID:            alb.ID,
+					Name:          alb.Name,
+					Artist:        alb.Artist,
+					ArtistID:      alb.ArtistID,
+					Artists:       alb.Artists,
+					DisplayArtist: alb.DisplayArtist,
+					CoverArt:      alb.CoverArt,
+					SongCount:     alb.SongCount,
+					Duration:      alb.Duration,
+					Created:       alb.Created,
+					Starred:       formatSubsonicTime(ts),
+				})
 			}
 		}
 	}
@@ -1421,7 +1333,7 @@ func (s *Server) hasCoverOnDisk(id string) bool {
 	return false
 }
 
-func (s *Server) buildPlaylistSongs(ctx context.Context, pl domain.Playlist, owner string) (PlaylistWithSongs, error) {
+func (s *Server) buildPlaylistSongs(idx *LibraryIndex, pl domain.Playlist, owner string) PlaylistWithSongs {
 	if owner == "" {
 		owner = "razhinka"
 	}
@@ -1432,11 +1344,10 @@ func (s *Server) buildPlaylistSongs(ctx context.Context, pl domain.Playlist, own
 		coverArt = pl.ID
 	}
 	for _, tid := range pl.TrackIDs {
-		t, err := s.store.GetTrackByID(ctx, tid)
-		if err != nil {
+		song, ok := idx.SongsByID[tid]
+		if !ok {
 			continue
 		}
-		song := trackToChildSong(*t)
 		entries = append(entries, song)
 		totalDuration += song.Duration
 		if coverArt == "" {
@@ -1456,7 +1367,7 @@ func (s *Server) buildPlaylistSongs(ctx context.Context, pl domain.Playlist, own
 		Changed:   ts,
 		CoverArt:  coverArt,
 		Entry:     entries,
-	}, nil
+	}
 }
 
 func (s *Server) handleGetPlaylists(w http.ResponseWriter, r *http.Request) {
@@ -1467,9 +1378,14 @@ func (s *Server) handleGetPlaylists(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, r, 0, err.Error())
 		return
 	}
+	idx, err := s.loadLibraryIndex(ctx)
+	if err != nil {
+		s.writeError(w, r, 0, err.Error())
+		return
+	}
 	summaries := make([]PlaylistSummary, 0, len(pls))
 	for _, pl := range pls {
-		full, _ := s.buildPlaylistSongs(ctx, pl, owner)
+		full := s.buildPlaylistSongs(idx, pl, owner)
 		summaries = append(summaries, PlaylistSummary{
 			ID:        full.ID,
 			Name:      full.Name,
@@ -1499,9 +1415,14 @@ func (s *Server) handleGetPlaylist(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, r, 0, err.Error())
 		return
 	}
+	idx, err := s.loadLibraryIndex(ctx)
+	if err != nil {
+		s.writeError(w, r, 0, err.Error())
+		return
+	}
 	for _, pl := range pls {
 		if pl.ID == id {
-			full, _ := s.buildPlaylistSongs(ctx, pl, owner)
+			full := s.buildPlaylistSongs(idx, pl, owner)
 			s.writeOK(w, r, SubsonicResponse{Playlist: &full})
 			return
 		}
@@ -1535,7 +1456,12 @@ func (s *Server) handleCreatePlaylist(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, r, 0, err.Error())
 		return
 	}
-	full, _ := s.buildPlaylistSongs(ctx, pl, currentSubsonicUser(r))
+	idx, err := s.loadLibraryIndex(ctx)
+	if err != nil {
+		s.writeError(w, r, 0, err.Error())
+		return
+	}
+	full := s.buildPlaylistSongs(idx, pl, currentSubsonicUser(r))
 	s.writeOK(w, r, SubsonicResponse{Playlist: &full})
 }
 

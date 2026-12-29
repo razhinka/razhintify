@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"razhintify/internal/admin"
+	"razhintify/internal/api"
 	"razhintify/internal/audiotags"
 	"razhintify/internal/domain"
 	"razhintify/internal/gdrive"
@@ -39,10 +40,18 @@ var coverHTTPClient = &http.Client{Timeout: coverFetchTimeout}
 
 func main() {
 	gdriveAuth := flag.Bool("gdrive-auth", false, "Run interactive Google Drive OAuth2 authorization and exit")
-	gdriveSync := flag.Bool("gdrive-sync", true, "Enable background Google Drive sync")
+	gdriveSync := flag.Bool("gdrive-sync", true, "Legacy flag: disable Google Drive sync in default mode when set to false")
 	gdrivePullAll := flag.Bool("gdrive-pull-all", false, "Download all Google Drive-backed tracks and covers to local disk and exit")
+	modSubsonic := flag.Bool("subsonic", false, "Enable Subsonic/OpenSubsonic API server")
+	modAPI := flag.Bool("api", false, "Enable Razhintify native REST API v1 server")
+	modGDrive := flag.Bool("gdrive", false, "Enable Google Drive cloud storage and background sync")
+	modLocalDrive := flag.Bool("local_drive", false, "Use local disk as persistent primary storage (disables LRU cache eviction)")
+	modTelegram := flag.Bool("telegram", false, "Enable Telegram import bot")
+	modWeb := flag.Bool("web", false, "Enable Web Library Studio UI and REST API")
 	dbPath := flag.String("db", "music.db", "Path to SQLite database file")
 	subsonicAddr := flag.String("subsonic-addr", ":4040", "Listen address for Subsonic API server")
+	apiAddr := flag.String("api-addr", ":4042", "Listen address for Razhintify REST API v1 server")
+	apiToken := flag.String("api-token", "", "Optional Bearer/query token for REST API v1 (or set RAZHINTIFY_API_TOKEN)")
 	adminAddr := flag.String("admin-addr", ":4041", "Listen address for Web Library Studio server")
 	credentialsPath := flag.String("credentials", "credentials.json", "Path to Google OAuth2 credentials JSON")
 	tokenPath := flag.String("token", "gdrive_token.json", "Path to Google OAuth2 token JSON")
@@ -54,6 +63,24 @@ func main() {
 	watchDownloads := flag.String("watch-downloads", "", "Optional folder to watch for new album downloads (e.g. 'auto' for ~/Downloads or full path)")
 	flag.Parse()
 	loadDotEnv(".env")
+
+	visited := make(map[string]bool)
+	flag.Visit(func(f *flag.Flag) {
+		visited[f.Name] = true
+	})
+	modules, profile := ResolveModules(ModuleFlags{
+		Subsonic:   *modSubsonic,
+		API:        *modAPI,
+		GDrive:     *modGDrive,
+		LocalDrive: *modLocalDrive,
+		Telegram:   *modTelegram,
+		Web:        *modWeb,
+	}, visited)
+	if profile == "default" {
+		if (visited["gdrive-sync"] && !*gdriveSync) || strings.EqualFold(strings.TrimSpace(os.Getenv("GDRIVE_SYNC")), "false") {
+			modules.GDrive = false
+		}
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -96,15 +123,19 @@ func main() {
 		return
 	}
 
-	var cloud domain.CloudSyncProvider
-	syncEnabled := *gdriveSync
-	if strings.EqualFold(strings.TrimSpace(os.Getenv("GDRIVE_SYNC")), "false") {
-		syncEnabled = false
+	log.Printf("[Daemon] %s", modules.FormatSummary(profile))
+	log.Printf("[Daemon] Storage mode: %s", modules.StorageModeLabel(*maxCacheMB))
+
+	effectiveMaxCacheBytes := int64(0)
+	if modules.EvictionEnabled() && *maxCacheMB > 0 {
+		effectiveMaxCacheBytes = maxCacheBytes
 	}
-	if syncEnabled {
+
+	var cloud domain.CloudSyncProvider
+	if modules.GDrive {
 		cloud = initCloudSync(ctx, *credentialsPath, *tokenPath)
 	} else {
-		log.Printf("[Sync] Google Drive sync disabled (local-only mode)")
+		log.Printf("[Sync] Google Drive module disabled")
 	}
 
 	res := resolver.NewAggregator(
@@ -114,83 +145,69 @@ func main() {
 		resolver.NewDeezerProvider(nil),
 	)
 
-	subsonicSrv, err := subsonic.NewServer(subsonic.Config{
-		AudioDir:  audioDir,
-		CoversDir: coversDir,
-		TempDir:   tempDir,
-	}, repo, res, cloud)
-	if err != nil {
-		log.Fatalf("[Daemon] init Subsonic server: %v", err)
-	}
+	var activeModules []Module
 
-	adminSrv, err := admin.NewServer(admin.Config{
-		AudioDir:      audioDir,
-		CoversDir:     coversDir,
-		TempDir:       tempDir,
-		MaxCacheBytes: maxCacheBytes,
-	}, repo, res, cloud)
-	if err != nil {
-		log.Fatalf("[Daemon] init Admin server: %v", err)
-	}
-
-	subsonicHTTP := &http.Server{
-		Addr:              *subsonicAddr,
-		Handler:           subsonicSrv,
-		ReadHeaderTimeout: 10 * time.Second,
-	}
-	adminHTTP := &http.Server{
-		Addr:              *adminAddr,
-		Handler:           adminSrv,
-		ReadHeaderTimeout: 10 * time.Second,
-	}
-
-	var wg sync.WaitGroup
-
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		backfillMissingDurations(ctx, repo, audioDir)
-	}()
+	activeModules = append(activeModules, funcModule{
+		name: "backfill",
+		fn: func(ctx context.Context) error {
+			backfillMissingDurations(ctx, repo, audioDir)
+			return nil
+		},
+	})
 
 	if cloud != nil {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			runSyncWorker(ctx, repo, cloud, audioDir, coversDir, maxCacheBytes, *syncInterval)
-		}()
+		activeModules = append(activeModules, funcModule{
+			name: "gdrive-sync",
+			fn: func(ctx context.Context) error {
+				runSyncWorker(ctx, repo, cloud, audioDir, coversDir, effectiveMaxCacheBytes, *syncInterval)
+				return nil
+			},
+		})
 	}
 
-	resolvedTGToken := strings.TrimSpace(*tgToken)
-	if resolvedTGToken == "" {
-		resolvedTGToken = strings.TrimSpace(os.Getenv("TELEGRAM_BOT_TOKEN"))
-	}
-	resolvedTGUser := *tgAllowedUser
-	if resolvedTGUser == 0 {
-		if raw := strings.TrimSpace(os.Getenv("TELEGRAM_ALLOWED_USER_ID")); raw != "" {
-			if parsed, parseErr := strconv.ParseInt(raw, 10, 64); parseErr == nil {
-				resolvedTGUser = parsed
-			}
+	if modules.Subsonic {
+		subsonicSrv, err := subsonic.NewServer(subsonic.Config{
+			AudioDir:  audioDir,
+			CoversDir: coversDir,
+			TempDir:   tempDir,
+		}, repo, res, cloud)
+		if err != nil {
+			log.Fatalf("[Daemon] init Subsonic server: %v", err)
 		}
+		activeModules = append(activeModules, httpServerModule{
+			name: "Subsonic API",
+			addr: *subsonicAddr,
+			server: &http.Server{
+				Addr:              *subsonicAddr,
+				Handler:           subsonicSrv,
+				ReadHeaderTimeout: 10 * time.Second,
+			},
+		})
 	}
-	if resolvedTGToken != "" {
-		tgBot, tgErr := telegram.New(telegram.Config{
-			Token:         resolvedTGToken,
-			AllowedUserID: resolvedTGUser,
-			AudioDir:      audioDir,
-			CoversDir:     coversDir,
-			TempDir:       tempDir,
-		}, repo)
-		if tgErr != nil {
-			log.Printf("[Telegram] init failed: %v", tgErr)
-		} else {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				tgBot.Run(ctx)
-			}()
+
+	if modules.API {
+		resolvedAPIToken := strings.TrimSpace(*apiToken)
+		if resolvedAPIToken == "" {
+			resolvedAPIToken = strings.TrimSpace(os.Getenv("RAZHINTIFY_API_TOKEN"))
 		}
-	} else {
-		log.Printf("[Telegram] disabled (set -tg-token or TELEGRAM_BOT_TOKEN to enable)")
+		apiSrv, err := api.NewServer(api.Config{
+			AudioDir:  audioDir,
+			CoversDir: coversDir,
+			TempDir:   tempDir,
+			APIToken:  resolvedAPIToken,
+		}, repo, res, cloud)
+		if err != nil {
+			log.Fatalf("[Daemon] init REST API v1 server: %v", err)
+		}
+		activeModules = append(activeModules, httpServerModule{
+			name: "REST API v1",
+			addr: *apiAddr,
+			server: &http.Server{
+				Addr:              *apiAddr,
+				Handler:           apiSrv,
+				ReadHeaderTimeout: 10 * time.Second,
+			},
+		})
 	}
 
 	watchDir := strings.TrimSpace(*watchDownloads)
@@ -202,53 +219,81 @@ func main() {
 			watchDir = filepath.Join(home, "Downloads")
 		}
 	}
-	if watchDir != "" {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			adminSrv.StartDownloadsWatcher(ctx, watchDir, 5*time.Second)
-		}()
-	}
 
-	serveErrCh := make(chan error, 2)
-
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		log.Printf("[Daemon] Subsonic API listening on %s", *subsonicAddr)
-		if err := subsonicHTTP.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			serveErrCh <- fmt.Errorf("subsonic server: %w", err)
+	if modules.Web {
+		adminSrv, err := admin.NewServer(admin.Config{
+			AudioDir:      audioDir,
+			CoversDir:     coversDir,
+			TempDir:       tempDir,
+			MaxCacheBytes: effectiveMaxCacheBytes,
+		}, repo, res, cloud)
+		if err != nil {
+			log.Fatalf("[Daemon] init Admin server: %v", err)
 		}
-	}()
-
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		log.Printf("[Daemon] Web Library Studio listening on %s", *adminAddr)
-		if err := adminHTTP.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			serveErrCh <- fmt.Errorf("admin server: %w", err)
+		activeModules = append(activeModules, httpServerModule{
+			name: "Web Library Studio",
+			addr: *adminAddr,
+			server: &http.Server{
+				Addr:              *adminAddr,
+				Handler:           adminSrv,
+				ReadHeaderTimeout: 10 * time.Second,
+			},
+		})
+		if watchDir != "" {
+			activeModules = append(activeModules, funcModule{
+				name: "downloads-watcher",
+				fn: func(ctx context.Context) error {
+					adminSrv.StartDownloadsWatcher(ctx, watchDir, 5*time.Second)
+					return nil
+				},
+			})
 		}
-	}()
-
-	select {
-	case <-ctx.Done():
-		log.Printf("[Daemon] shutdown signal received")
-	case err := <-serveErrCh:
-		log.Printf("[Daemon] HTTP server error: %v", err)
-		stop()
+	} else if watchDir != "" {
+		log.Printf("[Watcher] skipped because -web module is disabled")
 	}
 
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), httpShutdownTimout)
-	defer cancel()
-
-	if err := subsonicHTTP.Shutdown(shutdownCtx); err != nil {
-		log.Printf("[Daemon] Subsonic server shutdown error: %v", err)
+	if modules.Telegram {
+		resolvedTGToken := strings.TrimSpace(*tgToken)
+		if resolvedTGToken == "" {
+			resolvedTGToken = strings.TrimSpace(os.Getenv("TELEGRAM_BOT_TOKEN"))
+		}
+		resolvedTGUser := *tgAllowedUser
+		if resolvedTGUser == 0 {
+			if raw := strings.TrimSpace(os.Getenv("TELEGRAM_ALLOWED_USER_ID")); raw != "" {
+				if parsed, parseErr := strconv.ParseInt(raw, 10, 64); parseErr == nil {
+					resolvedTGUser = parsed
+				}
+			}
+		}
+		if resolvedTGToken != "" {
+			tgBot, tgErr := telegram.New(telegram.Config{
+				Token:         resolvedTGToken,
+				AllowedUserID: resolvedTGUser,
+				AudioDir:      audioDir,
+				CoversDir:     coversDir,
+				TempDir:       tempDir,
+			}, repo)
+			if tgErr != nil {
+				log.Printf("[Telegram] init failed: %v", tgErr)
+			} else {
+				activeModules = append(activeModules, funcModule{
+					name: "telegram",
+					fn: func(ctx context.Context) error {
+						tgBot.Run(ctx)
+						return nil
+					},
+				})
+			}
+		} else {
+			log.Printf("[Telegram] enabled but TELEGRAM_BOT_TOKEN/-tg-token is empty")
+		}
 	}
-	if err := adminHTTP.Shutdown(shutdownCtx); err != nil {
-		log.Printf("[Daemon] Admin server shutdown error: %v", err)
+
+	if !modules.Subsonic && !modules.API && !modules.Web && !modules.Telegram && cloud == nil {
+		log.Printf("[Daemon] warning: no long-running modules active; waiting for shutdown signal")
 	}
 
-	wg.Wait()
+	runModules(ctx, stop, activeModules)
 	log.Printf("[Daemon] shutdown complete")
 }
 

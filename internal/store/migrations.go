@@ -11,6 +11,7 @@ CREATE TABLE IF NOT EXISTS tracks (
     id TEXT PRIMARY KEY,
     title TEXT NOT NULL,
     artist TEXT NOT NULL,
+    artists_json TEXT NOT NULL DEFAULT '[]',
     album_artist TEXT NOT NULL DEFAULT '',
     album TEXT NOT NULL DEFAULT '',
     genre TEXT NOT NULL DEFAULT '',
@@ -62,6 +63,10 @@ CREATE TABLE IF NOT EXISTS starred_albums (
     starred_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS artist_exceptions (
+    name TEXT PRIMARY KEY
+);
+
 CREATE INDEX IF NOT EXISTS idx_tracks_starred ON tracks(is_starred);
 CREATE INDEX IF NOT EXISTS idx_tracks_gdrive ON tracks(gdrive_file_id);
 CREATE INDEX IF NOT EXISTS idx_local_cache_lru ON local_cache(is_pinned, last_accessed_at);
@@ -91,6 +96,11 @@ func RunMigrations(ctx context.Context, db *sql.DB) error {
 	if !cols["album_artist"] {
 		if _, err := db.ExecContext(ctx, `ALTER TABLE tracks ADD COLUMN album_artist TEXT NOT NULL DEFAULT '';`); err != nil {
 			return fmt.Errorf("store: add tracks.album_artist column: %w", err)
+		}
+	}
+	if !cols["artists_json"] {
+		if _, err := db.ExecContext(ctx, `ALTER TABLE tracks ADD COLUMN artists_json TEXT NOT NULL DEFAULT '[]';`); err != nil {
+			return fmt.Errorf("store: add tracks.artists_json column: %w", err)
 		}
 	}
 	if !cols["starred_at"] {

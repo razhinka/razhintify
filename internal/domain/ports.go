@@ -32,6 +32,13 @@ type StorageRepository interface {
 	ListPlayEventsSince(ctx context.Context, sinceUnix int64) ([]PlayEvent, error)
 }
 
+// ArtistExceptionRepository manages user-defined protected artist names that must not be split.
+type ArtistExceptionRepository interface {
+	ListArtistExceptions(ctx context.Context) ([]string, error)
+	AddArtistException(ctx context.Context, name string) error
+	DeleteArtistException(ctx context.Context, name string) error
+}
+
 // MediaResolver searches external sources and fetches original audio without re-encoding.
 type MediaResolver interface {
 	Search(ctx context.Context, query string) ([]AudioCandidate, error)

@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -78,6 +79,58 @@ func ConvertALACToFLAC(ctx context.Context, srcPath, dstPath string) error {
 	if err := os.Rename(tmpPath, dstPath); err != nil {
 		_ = os.Remove(tmpPath)
 		return fmt.Errorf("audiotags: rename flac output: %w", err)
+	}
+	return nil
+}
+
+// TranscodeToMP3 converts srcPath to an MP3 file at dstPath using libmp3lame at the given bitrate (kbps).
+// If bitrateKbps <= 0 it defaults to 192; values are clamped to [64, 320].
+func TranscodeToMP3(ctx context.Context, srcPath, dstPath string, bitrateKbps int) error {
+	if srcPath == "" || dstPath == "" {
+		return fmt.Errorf("audiotags: srcPath and dstPath are required")
+	}
+	if bitrateKbps <= 0 {
+		bitrateKbps = 192
+	}
+	if bitrateKbps < 64 {
+		bitrateKbps = 64
+	}
+	if bitrateKbps > 320 {
+		bitrateKbps = 320
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	convCtx, cancel := context.WithTimeout(ctx, ffmpegTranscodeTimeout)
+	defer cancel()
+
+	if err := os.MkdirAll(filepath.Dir(dstPath), 0o755); err != nil {
+		return fmt.Errorf("audiotags: mkdir %s: %w", filepath.Dir(dstPath), err)
+	}
+
+	tmpPath := dstPath + ".tmp.mp3"
+	_ = os.Remove(tmpPath)
+
+	cmd := exec.CommandContext(
+		convCtx,
+		"ffmpeg",
+		"-y",
+		"-v", "error",
+		"-i", srcPath,
+		"-map", "0:a:0",
+		"-map_metadata", "0",
+		"-c:a", "libmp3lame",
+		"-b:a", strconv.Itoa(bitrateKbps)+"k",
+		tmpPath,
+	)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("audiotags: ffmpeg transcode mp3: %w (%s)", err, strings.TrimSpace(string(out)))
+	}
+
+	if err := os.Rename(tmpPath, dstPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("audiotags: rename mp3 output: %w", err)
 	}
 	return nil
 }

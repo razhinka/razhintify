@@ -156,6 +156,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch endpoint {
 	case "ping":
 		s.writeOK(w, r, SubsonicResponse{})
+	case "getOpenSubsonicExtensions":
+		s.writeOK(w, r, SubsonicResponse{OpenSubsonicExtensions: []OpenSubsonicExtension{}})
 	case "getLicense":
 		s.writeOK(w, r, SubsonicResponse{License: &License{Valid: true}})
 	case "getUser":

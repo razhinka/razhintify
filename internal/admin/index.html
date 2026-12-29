@@ -4,215 +4,803 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>razhintify — Web Library Studio</title>
+<script>
+  (function() {
+    try {
+      var saved = localStorage.getItem("razhintify-theme");
+      var theme = (saved === "light" || saved === "dark")
+        ? saved
+        : (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.dataset.theme = theme;
+    } catch (_) {
+      document.documentElement.dataset.theme = "light";
+    }
+  })();
+</script>
 <style>
+  :root {
+    color-scheme: light;
+    --bg: #f1f0ec;
+    --surface: #ffffff;
+    --surface-2: #f8f7f3;
+    --surface-hover: #edf3ff;
+    --border: #b8b5ab;
+    --border-soft: #dcd9d0;
+    --text: #16181d;
+    --text-muted: #5a5d66;
+    --accent: #1858c8;
+    --accent-soft: #e7f0ff;
+    --accent-text: #ffffff;
+    --ok: #2f7d4b;
+    --ok-soft: #e6f4ea;
+    --warn: #b58100;
+    --warn-soft: #fff6dc;
+    --danger: #b82828;
+    --danger-soft: #fdecec;
+    --shadow: 0 1px 0 rgba(0, 0, 0, 0.04);
+    --modal-backdrop: rgba(17, 19, 23, 0.5);
+    --font-ui: Verdana, Arial, Helvetica, sans-serif;
+    --font-mono: Consolas, "Courier New", Courier, monospace;
+  }
+
+  [data-theme="dark"] {
+    color-scheme: dark;
+    --bg: #111317;
+    --surface: #1b2027;
+    --surface-2: #151920;
+    --surface-hover: #232a35;
+    --border: #313844;
+    --border-soft: #262c36;
+    --text: #e6e9ef;
+    --text-muted: #939cab;
+    --accent: #58a6ff;
+    --accent-soft: #1a2c44;
+    --accent-text: #0d1117;
+    --ok: #3fb950;
+    --ok-soft: #162b1c;
+    --warn: #d29922;
+    --warn-soft: #2e2412;
+    --danger: #f85149;
+    --danger-soft: #331919;
+    --shadow: 0 1px 0 rgba(0, 0, 0, 0.35);
+    --modal-backdrop: rgba(0, 0, 0, 0.65);
+  }
+
   * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
   body {
-    margin: 0; padding: 16px;
-    background: #f4f4f2; color: #000000;
-    font-family: Verdana, Arial, Helvetica, sans-serif;
-    font-size: 13px; line-height: 1.45;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--font-ui);
+    font-size: 13px;
+    line-height: 1.45;
   }
-  a { color: #0000ee; }
-  a:visited { color: #551a8b; }
-  .page { max-width: 1120px; margin: 0 auto; }
-  header { border-bottom: 2px solid #888888; padding-bottom: 10px; margin-bottom: 14px; }
-  h1 { margin: 0 0 4px; font-size: 20px; }
-  nav.tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+
+  /* Custom scrollbars */
+  ::-webkit-scrollbar { width: 9px; height: 9px; }
+  ::-webkit-scrollbar-track { background: var(--surface-2); }
+  ::-webkit-scrollbar-thumb { background: var(--border); border-radius: 2px; }
+  ::-webkit-scrollbar-thumb:hover { background: var(--text-muted); }
+
+  a { color: var(--accent); }
+  .hidden { display: none !important; }
+  .muted { color: var(--text-muted); font-size: 12px; }
+  .mono, .track-id-sub, .lcd-cell { font-family: var(--font-mono); font-size: 11px; }
+  .track-id-sub { color: var(--text-muted); }
+
+  .page { max-width: 1240px; margin: 0 auto; padding: 0 16px 32px; }
+
+  /* Header */
+  header.studio-header {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-top: 3px solid var(--accent);
+    border-radius: 0 0 2px 2px;
+    margin-bottom: 12px;
+    box-shadow: var(--shadow);
+  }
+  .header-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 12px 16px 10px;
+    border-bottom: 1px solid var(--border-soft);
+    flex-wrap: wrap;
+  }
+  .brand { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+  .brand h1 { margin: 0; font-size: 19px; letter-spacing: -0.02em; }
+  .brand-sub { color: var(--text-muted); font-size: 12px; }
+  .header-right { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  #header-stats {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--text-muted);
+    background: var(--surface-2);
+    border: 1px solid var(--border-soft);
+    padding: 3px 8px;
+    border-radius: 2px;
+  }
+
+  /* Primary Navigation */
+  nav.tabs {
+    display: flex;
+    gap: 0;
+    padding: 0 12px;
+    overflow-x: auto;
+    background: var(--surface-2);
+  }
   .tab-btn {
-    font-family: inherit; font-size: 12px; padding: 4px 12px; cursor: pointer;
-    background: #e4e4e0; color: #0055aa; border: 1px solid #888888;
+    appearance: none;
+    background: transparent;
+    border: none;
+    border-bottom: 2px solid transparent;
+    color: var(--text-muted);
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: bold;
+    padding: 9px 14px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    white-space: nowrap;
   }
+  .tab-btn:hover { color: var(--text); background: var(--surface-hover); }
   .tab-btn.active {
-    background: #ffffff; color: #000000; font-weight: bold; border-bottom: 2px solid #000000;
+    color: var(--accent);
+    border-bottom-color: var(--accent);
+    background: var(--surface);
   }
-  fieldset { background: #ffffff; border: 1px solid #888888; padding: 12px 14px; margin: 0 0 14px; }
-  legend { font-weight: bold; padding: 0 6px; }
-  .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px; }
-  .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; }
-  .toolbar {
-    display: flex; flex-wrap: wrap; gap: 8px;
-    align-items: center; justify-content: space-between; margin-bottom: 10px;
+  .tab-count {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    font-weight: normal;
+    padding: 1px 5px;
+    border: 1px solid var(--border);
+    border-radius: 2px;
+    background: var(--surface-2);
+    color: var(--text-muted);
   }
-  .search-wrap { flex: 1 1 360px; min-width: 280px; display: flex; flex-wrap: wrap; gap: 6px; }
-  #search-input { flex: 1; min-width: 200px; }
-  label.field { display: block; margin-bottom: 10px; }
-  label.field span { display: block; font-weight: bold; font-size: 12px; margin-bottom: 3px; }
+  .tab-btn.active .tab-count {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+
+  /* Global Hydration Banner */
+  #hydrate-status-bar {
+    background: var(--accent-soft);
+    border: 1px solid var(--accent);
+    border-radius: 2px;
+    padding: 8px 12px;
+    margin-bottom: 12px;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+  .hydrate-info { flex: 1; min-width: 220px; }
+  .hydrate-progress-track {
+    height: 6px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 2px;
+    margin-top: 5px;
+    overflow: hidden;
+  }
+  #hydrate-progress-fill {
+    height: 100%;
+    width: 0%;
+    background: var(--accent);
+    transition: width 0.25s ease;
+  }
+
+  /* Panels */
+  .panel {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 2px;
+    padding: 14px;
+    margin-bottom: 12px;
+    box-shadow: var(--shadow);
+  }
+  .panel-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 10px;
+    padding-bottom: 8px;
+    border-bottom: 1px solid var(--border-soft);
+    flex-wrap: wrap;
+  }
+  .panel-title {
+    margin: 0;
+    font-size: 13px;
+    font-weight: bold;
+    letter-spacing: 0.01em;
+  }
+
+  /* Layouts */
+  .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; }
+  .split-layout { display: grid; grid-template-columns: 320px 1fr; gap: 12px; align-items: start; }
+  @media (max-width: 820px) {
+    .split-layout { grid-template-columns: 1fr; }
+  }
+
+  /* Controls & Inputs */
   input[type="text"], input[type="url"], input[type="number"], input[type="file"], select, textarea {
-    width: 100%; padding: 4px 6px; font-family: inherit; font-size: 12px;
-    border: 1px solid #888888; background: #ffffff; color: #000000;
+    width: 100%;
+    padding: 6px 8px;
+    font-family: inherit;
+    font-size: 12px;
+    border: 1px solid var(--border);
+    border-radius: 2px;
+    background: var(--surface-2);
+    color: var(--text);
   }
-  button, .btn { font-family: inherit; font-size: 12px; padding: 4px 10px; cursor: pointer; }
-  .btn-sm { padding: 2px 6px; font-size: 11px; }
-  .btn-danger { color: #990000; }
-  .table-wrap { overflow-x: auto; }
-  table { width: 100%; border-collapse: collapse; background: #ffffff; font-size: 12px; }
-  th { background: #e8e8e4; text-align: left; white-space: nowrap; }
-  td { vertical-align: middle; }
-  tbody tr:nth-child(even) { background: #fafaf8; }
-  tbody tr:hover { background: #eef4ff; }
-  .track-id-sub, .lcd-cell, #library-stats { font-family: "Courier New", Courier, monospace; font-size: 11px; }
-  .muted { color: #555555; font-size: 12px; }
-  .cover-thumb {
-    width: 36px; height: 36px; border: 1px solid #888888; background: #f0f0ec;
+  input[type="text"]:focus, input[type="url"]:focus, input[type="number"]:focus, select:focus, textarea:focus {
+    outline: 2px solid var(--accent);
+    outline-offset: -1px;
+    background: var(--surface);
+  }
+  label.field { display: block; margin-bottom: 10px; }
+  label.field > span {
+    display: block;
+    font-weight: bold;
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+    color: var(--text-muted);
+    margin-bottom: 4px;
+  }
+  .checkbox-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    margin-bottom: 10px;
+    cursor: pointer;
+  }
+
+  button, .btn {
+    font-family: inherit;
+    font-size: 12px;
+    padding: 5px 10px;
+    border: 1px solid var(--border);
+    border-radius: 2px;
+    background: var(--surface-2);
+    color: var(--text);
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  button:hover:not(:disabled), .btn:hover:not(:disabled) {
+    background: var(--surface-hover);
+    border-color: var(--accent);
+  }
+  button:active:not(:disabled), .btn:active:not(:disabled) { transform: translateY(1px); }
+  button:disabled, .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+  button:focus-visible, .btn:focus-visible, .chip:focus-visible, .tab-btn:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
+  .btn-sm { padding: 3px 7px; font-size: 11px; }
+  .btn-primary {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: var(--accent-text);
+    font-weight: bold;
+  }
+  .btn-primary:hover:not(:disabled) { opacity: 0.92; background: var(--accent); border-color: var(--accent); }
+  .btn-danger {
+    color: var(--danger);
+    border-color: var(--border);
+    background: var(--surface-2);
+  }
+  .btn-danger:hover:not(:disabled) {
+    background: var(--danger-soft);
+    border-color: var(--danger);
+  }
+
+  /* Segmented Switches */
+  .seg-group {
+    display: inline-flex;
+    border: 1px solid var(--border);
+    border-radius: 2px;
+    overflow: hidden;
+    background: var(--surface-2);
+  }
+  .seg-btn {
+    border: none;
+    border-right: 1px solid var(--border);
+    border-radius: 0;
+    background: transparent;
+    color: var(--text-muted);
+    padding: 5px 11px;
+    font-size: 12px;
+    font-weight: bold;
+  }
+  .seg-btn:last-child { border-right: none; }
+  .seg-btn:hover { color: var(--text); background: var(--surface-hover); border-color: var(--border); }
+  .seg-btn.active {
+    background: var(--accent);
+    color: var(--accent-text);
+  }
+
+  /* Filter Chips */
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .chip {
+    padding: 3px 9px;
+    font-size: 11px;
+    font-weight: bold;
+    border: 1px solid var(--border);
+    border-radius: 2px;
+    background: var(--surface-2);
+    color: var(--text-muted);
+    cursor: pointer;
+  }
+  .chip:hover { color: var(--text); border-color: var(--accent); }
+  .chip.active {
+    background: var(--accent-soft);
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+
+  /* Toolbars */
+  .toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 10px;
+  }
+  .toolbar-left { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; flex: 1; min-width: 260px; }
+  .toolbar-right { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .search-box {
+    display: flex;
+    flex: 1;
+    min-width: 220px;
+    max-width: 480px;
+    position: relative;
+  }
+  .search-box input { padding-right: 26px; }
+  .search-clear {
+    position: absolute;
+    right: 4px;
+    top: 50%;
+    transform: translateY(-50%);
+    border: none;
+    background: transparent;
+    color: var(--text-muted);
+    padding: 2px 5px;
+    font-size: 13px;
+    line-height: 1;
+  }
+  .search-clear:hover { color: var(--text); background: transparent; }
+
+  .filter-bar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 10px;
+    background: var(--surface-2);
+    border: 1px solid var(--border-soft);
+    border-radius: 2px;
+    margin-bottom: 10px;
+  }
+
+  /* Album Context Banner */
+  #album-context-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    padding: 10px 12px;
+    margin-bottom: 10px;
+    background: var(--accent-soft);
+    border: 1px solid var(--accent);
+    border-radius: 2px;
+  }
+  .album-ctx-left { display: flex; align-items: center; gap: 12px; min-width: 0; }
+  .album-ctx-cover {
+    width: 52px; height: 52px; flex-shrink: 0;
+    border: 1px solid var(--border); background: var(--surface);
     display: flex; align-items: center; justify-content: center; overflow: hidden;
+    font-size: 20px; color: var(--text-muted);
+  }
+  .album-ctx-cover img { width: 100%; height: 100%; object-fit: cover; }
+
+  /* Tables */
+  .table-wrap { overflow-x: auto; border: 1px solid var(--border-soft); border-radius: 2px; }
+  table { width: 100%; border-collapse: collapse; background: var(--surface); font-size: 12px; }
+  th {
+    background: var(--surface-2);
+    color: var(--text-muted);
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+    text-align: left;
+    padding: 7px 8px;
+    border-bottom: 1px solid var(--border);
+    white-space: nowrap;
+  }
+  th.sortable-th { cursor: pointer; user-select: none; }
+  th.sortable-th:hover { color: var(--text); background: var(--surface-hover); }
+  td {
+    padding: 6px 8px;
+    border-bottom: 1px solid var(--border-soft);
+    vertical-align: middle;
+  }
+  tbody tr:nth-child(even) { background: var(--surface-2); }
+  tbody tr:hover { background: var(--surface-hover); }
+  tbody tr:last-child td { border-bottom: none; }
+
+  .cover-thumb {
+    width: 34px; height: 34px;
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+    display: flex; align-items: center; justify-content: center;
+    overflow: hidden;
+    color: var(--text-muted);
+    font-size: 14px;
   }
   .cover-thumb img { width: 100%; height: 100%; object-fit: cover; }
+
   .badge {
-    display: inline-block; padding: 1px 5px; border: 1px solid #888888; background: #f0f0ec;
-    font-family: "Courier New", Courier, monospace; font-size: 11px; text-transform: uppercase;
+    display: inline-block;
+    padding: 1px 5px;
+    border: 1px solid var(--border);
+    border-radius: 2px;
+    background: var(--surface-2);
+    color: var(--text-muted);
+    font-family: var(--font-mono);
+    font-size: 10px;
+    text-transform: uppercase;
+    white-space: nowrap;
   }
-  .badge-flac { background: #e6f4ea; border-color: #3a7d44; }
-  .badge-gdrive { background: #e8f0fe; border-color: #0055aa; margin-left: 4px; }
-  .star-btn { padding: 1px 6px; background: #ffffff; border: 1px solid #888888; }
-  .star-btn.starred { background: #fff3cd; font-weight: bold; }
-  .actions { display: flex; gap: 4px; flex-wrap: wrap; }
-  .drop-zone { border: 1px dashed #888888; padding: 8px; margin-bottom: 10px; background: #fafaf8; }
-  .drop-zone.dragover { background: #e8f0fe; border-color: #0055aa; }
-  .playlist-card {
-    border: 1px solid #cccccc; padding: 6px 8px; margin-bottom: 6px;
-    display: flex; justify-content: space-between; align-items: center; gap: 8px; background: #fafaf8;
+  .badge-flac { background: var(--ok-soft); border-color: var(--ok); color: var(--ok); }
+  .badge-lazy { background: var(--warn-soft); border-color: var(--warn); color: var(--warn); }
+  .badge-accent { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+
+  .star-btn {
+    padding: 2px 6px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    color: var(--text-muted);
+    font-size: 12px;
   }
-  .playlist-card.active { border-color: #0055aa; background: #eef4ff; }
-  .playlist-card-left { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; }
-  .playlist-cover-thumb {
-    width: 48px; height: 48px; flex-shrink: 0; border: 1px solid #888888; background: #f0f0ec;
-    display: flex; align-items: center; justify-content: center; overflow: hidden;
-    font-size: 18px; color: #666666;
+  .star-btn.starred {
+    background: var(--warn-soft);
+    border-color: var(--warn);
+    color: var(--warn);
+    font-weight: bold;
   }
-  .playlist-cover-thumb img { width: 100%; height: 100%; object-fit: cover; }
-  .pl-editor-cover {
-    width: 64px; height: 64px; flex-shrink: 0; border: 1px solid #888888; background: #f0f0ec;
-    display: flex; align-items: center; justify-content: center; overflow: hidden;
-    font-size: 22px; color: #666666;
-  }
-  .pl-editor-cover img { width: 100%; height: 100%; object-fit: cover; }
-  .pl-search-results {
-    max-height: 240px; overflow-y: auto; border: 1px solid #888888; background: #ffffff; margin-top: 6px;
-  }
-  .pl-search-item {
-    display: flex; justify-content: space-between; align-items: center; gap: 8px;
-    padding: 4px 8px; border-bottom: 1px solid #eeeeee; font-size: 12px;
-  }
-  .pl-search-item:last-child { border-bottom: none; }
-  .pl-search-item:hover { background: #eef4ff; }
-  .track-checklist {
-    max-height: 200px; overflow-y: auto; border: 1px solid #888888; padding: 6px 8px; background: #ffffff;
-  }
-  .track-check-item { display: flex; align-items: center; gap: 6px; padding: 2px 0; font-size: 12px; }
-  .hidden { display: none !important; }
-  .modal-backdrop {
-    position: fixed; inset: 0; background: rgba(0, 0, 0, 0.45);
-    display: flex; align-items: center; justify-content: center; padding: 16px; z-index: 50;
-  }
-  .modal { width: 100%; max-width: 520px; max-height: 90vh; overflow-y: auto; background: #f4f4f2; border: 2px solid #444444; }
-  .modal-header {
-    display: flex; justify-content: space-between; align-items: center;
-    padding: 6px 10px; background: #0055aa; color: #ffffff;
-  }
-  .modal-header h3 { margin: 0; font-size: 13px; }
-  .modal-body { padding: 12px 14px; background: #ffffff; }
-  .toast {
-    position: fixed; right: 16px; bottom: 16px; z-index: 60;
-    padding: 8px 12px; border: 1px solid #444444; background: #ffffe1; color: #000000;
-  }
-  .toast.error { background: #fde8e8; border-color: #990000; color: #770000; }
-  .toast.ok { background: #e8f5e9; border-color: #2e7d32; color: #1b5e20; }
+
+  .actions { display: flex; gap: 4px; flex-wrap: wrap; align-items: center; }
+
   .drag-handle {
-    cursor: grab; text-align: center; color: #666666; font-weight: bold;
-    user-select: none; width: 28px; font-size: 14px; letter-spacing: 1px;
+    cursor: grab; text-align: center; color: var(--text-muted); font-weight: bold;
+    user-select: none; width: 26px; font-size: 13px; letter-spacing: 1px;
   }
   .drag-handle:active { cursor: grabbing; }
-  tr.dragging { opacity: 0.45; background: #e8f0fe !important; }
-  tr.drag-over-top td { border-top: 2px solid #0055aa; }
-  tr.drag-over-bottom td { border-bottom: 2px solid #0055aa; }
-  .view-switch { display: inline-flex; gap: 2px; }
-  .view-btn.active { background: #ffffff; font-weight: bold; border: 2px solid #000000; }
+  tr.dragging { opacity: 0.45; background: var(--accent-soft) !important; }
+  tr.drag-over-top td { border-top: 2px solid var(--accent); }
+  tr.drag-over-bottom td { border-bottom: 2px solid var(--accent); }
+
+  /* Albums Grid */
   .albums-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
     gap: 12px;
   }
   .album-tile {
-    border: 1px solid #888888; background: #ffffff; cursor: pointer;
-    display: flex; flex-direction: column;
+    border: 1px solid var(--border);
+    border-radius: 2px;
+    background: var(--surface);
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    transition: border-color 0.12s ease;
   }
-  .album-tile:hover { border-color: #0055aa; background: #eef4ff; }
+  .album-tile:hover { border-color: var(--accent); background: var(--surface-hover); }
   .album-tile-cover {
-    width: 100%; aspect-ratio: 1 / 1; background: #f0f0ec;
-    border-bottom: 1px solid #888888;
-    display: flex; align-items: center; justify-content: center;
-    overflow: hidden; font-size: 28px; color: #666666;
+    position: relative;
+    width: 100%;
+    aspect-ratio: 1 / 1;
+    background: var(--surface-2);
+    border-bottom: 1px solid var(--border-soft);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    font-size: 30px;
+    color: var(--text-muted);
   }
   .album-tile-cover img { width: 100%; height: 100%; object-fit: cover; }
-  .album-tile-meta { padding: 8px; }
-  .album-tile-title { font-weight: bold; font-size: 12px; margin-bottom: 2px; word-break: break-word; }
-  .album-tile-artist { font-size: 11px; color: #333333; margin-bottom: 4px; word-break: break-word; }
-  .album-tile-sub { font-family: "Courier New", Courier, monospace; font-size: 11px; color: #555555; }
-  #albums-search-input { margin-bottom: 8px; }
-  #albums-list {
-    max-height: 360px; overflow-y: auto; border: 1px solid #888888;
-    padding: 6px; background: #fafaf8;
+  .tile-badges {
+    position: absolute;
+    top: 6px;
+    left: 6px;
+    right: 6px;
+    display: flex;
+    justify-content: space-between;
+    pointer-events: none;
   }
+  .album-tile-meta { padding: 8px 9px; display: flex; flex-direction: column; gap: 3px; flex: 1; }
+  .album-tile-title { font-weight: bold; font-size: 12px; word-break: break-word; }
+  .album-tile-artist { font-size: 11px; color: var(--text-muted); word-break: break-word; }
+  .album-tile-sub { font-family: var(--font-mono); font-size: 10px; color: var(--text-muted); margin-top: 2px; }
+  .album-tile-actions { display: flex; gap: 4px; flex-wrap: wrap; margin-top: auto; padding-top: 6px; }
+
+  /* Cards (Playlists, Starred Albums, Discover Results) */
+  .card-row {
+    border: 1px solid var(--border-soft);
+    border-left: 3px solid transparent;
+    border-radius: 2px;
+    padding: 7px 9px;
+    margin-bottom: 6px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    background: var(--surface-2);
+  }
+  .card-row.clickable { cursor: pointer; }
+  .card-row.clickable:hover { background: var(--surface-hover); border-color: var(--border); }
+  .card-row.active {
+    border-color: var(--accent);
+    border-left-color: var(--accent);
+    background: var(--accent-soft);
+  }
+  .card-row-left { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; }
+  .thumb-44 {
+    width: 44px; height: 44px; flex-shrink: 0;
+    border: 1px solid var(--border); background: var(--surface);
+    display: flex; align-items: center; justify-content: center;
+    overflow: hidden; font-size: 16px; color: var(--text-muted);
+  }
+  .thumb-44 img { width: 100%; height: 100%; object-fit: cover; }
+
+  .pl-editor-cover {
+    width: 72px; height: 72px; flex-shrink: 0;
+    border: 1px solid var(--border); background: var(--surface-2);
+    display: flex; align-items: center; justify-content: center;
+    overflow: hidden; font-size: 24px; color: var(--text-muted);
+    cursor: pointer;
+  }
+  .pl-editor-cover img { width: 100%; height: 100%; object-fit: cover; }
+  .pl-search-results {
+    max-height: 240px; overflow-y: auto;
+    border: 1px solid var(--border); border-radius: 2px;
+    background: var(--surface-2); margin-top: 6px;
+  }
+  .pl-search-item {
+    display: flex; justify-content: space-between; align-items: center; gap: 8px;
+    padding: 5px 8px; border-bottom: 1px solid var(--border-soft); font-size: 12px;
+  }
+  .pl-search-item:last-child { border-bottom: none; }
+  .pl-search-item:hover { background: var(--surface-hover); }
+
+  .drop-zone {
+    border: 1px dashed var(--border);
+    border-radius: 2px;
+    padding: 12px;
+    margin-bottom: 10px;
+    background: var(--surface-2);
+  }
+  .drop-zone.dragover { background: var(--accent-soft); border-color: var(--accent); }
+
+  /* Modals */
+  .modal-backdrop {
+    position: fixed;
+    inset: 0;
+    background: var(--modal-backdrop);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+    z-index: 50;
+  }
+  .modal {
+    width: 100%;
+    max-width: 560px;
+    max-height: 90vh;
+    display: flex;
+    flex-direction: column;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-top: 3px solid var(--accent);
+    border-radius: 2px;
+    overflow: hidden;
+  }
+  .modal-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 10px 14px;
+    background: var(--surface-2);
+    border-bottom: 1px solid var(--border);
+  }
+  .modal-header h3 { margin: 0; font-size: 14px; }
+  .modal-body { padding: 14px; overflow-y: auto; }
+  .modal-tabs {
+    display: flex;
+    gap: 6px;
+    padding: 8px 14px 0;
+    border-bottom: 1px solid var(--border-soft);
+    background: var(--surface-2);
+  }
+  .modal-tab-btn {
+    border: none;
+    border-bottom: 2px solid transparent;
+    border-radius: 0;
+    background: transparent;
+    color: var(--text-muted);
+    padding: 6px 10px;
+    font-size: 12px;
+    font-weight: bold;
+  }
+  .modal-tab-btn.active { color: var(--accent); border-bottom-color: var(--accent); }
+  .edit-summary {
+    display: flex; align-items: center; gap: 10px;
+    padding: 8px 10px; margin-bottom: 12px;
+    background: var(--surface-2); border: 1px solid var(--border-soft); border-radius: 2px;
+  }
+  .danger-zone {
+    margin-top: 14px;
+    padding: 10px;
+    border: 1px solid var(--danger);
+    background: var(--danger-soft);
+    border-radius: 2px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  hr.sep { border: none; border-top: 1px solid var(--border-soft); margin: 14px 0; }
+
+  /* Toast */
+  .toast {
+    position: fixed;
+    right: 16px;
+    bottom: 16px;
+    z-index: 60;
+    padding: 8px 14px;
+    border: 1px solid var(--border);
+    border-radius: 2px;
+    background: var(--surface);
+    color: var(--text);
+    font-size: 12px;
+    font-weight: bold;
+    box-shadow: 0 2px 8px rgba(0,0,0,0.18);
+  }
+  .toast.error { background: var(--danger-soft); border-color: var(--danger); color: var(--danger); }
+  .toast.ok { background: var(--ok-soft); border-color: var(--ok); color: var(--ok); }
 </style>
 </head>
 <body>
 <div class="page">
-  <header>
-    <h1>razhintify — Web Library Studio</h1>
-    <div class="muted">Audio library, metadata &amp; playlist manager</div>
-    <nav class="tabs">
-      <button type="button" class="tab-btn active" data-tab="library">Library</button>
-      <button type="button" class="tab-btn" data-tab="search">Search</button>
+  <header class="studio-header">
+    <div class="header-top">
+      <div class="brand">
+        <h1>razhintify</h1>
+        <span class="brand-sub">Web Library Studio</span>
+      </div>
+      <div class="header-right">
+        <span id="header-stats">0 tracks</span>
+        <button type="button" id="theme-toggle-btn" class="btn btn-sm" title="Toggle light / dark mode">☾ Dark</button>
+      </div>
+    </div>
+    <nav class="tabs" aria-label="Main navigation">
+      <button type="button" class="tab-btn active" data-tab="library">Library <span class="tab-count" id="nav-count-tracks">0</span></button>
+      <button type="button" class="tab-btn" data-tab="playlists">Playlists <span class="tab-count" id="nav-count-playlists">0</span></button>
+      <button type="button" class="tab-btn" data-tab="discover">Discover</button>
       <button type="button" class="tab-btn" data-tab="import">Import</button>
-      <button type="button" class="tab-btn" data-tab="albums">Albums</button>
-      <button type="button" class="tab-btn" data-tab="playlists">Playlists</button>
     </nav>
   </header>
 
+  <!-- GLOBAL HYDRATION BANNER -->
+  <div id="hydrate-status-bar" class="hidden">
+    <div class="hydrate-info">
+      <div id="hydrate-status-text" class="mono"></div>
+      <div class="hydrate-progress-track"><div id="hydrate-progress-fill"></div></div>
+    </div>
+    <button type="button" id="hydrate-cancel-btn" class="btn btn-sm btn-danger">Stop</button>
+  </div>
+
   <main>
-    <!-- LIBRARY TAB -->
+    <!-- TAB 1: LIBRARY -->
     <section id="tab-library" class="tab-view">
-      <fieldset>
-        <legend>Media Library</legend>
+      <div class="panel">
         <div class="toolbar">
-          <div class="search-wrap">
-            <input id="search-input" type="text" placeholder="Search by title, artist, or album...">
-            <select id="album-filter" style="width:auto; min-width:160px;">
-              <option value="">All Albums</option>
-            </select>
-            <button type="button" id="search-btn" class="btn">Search</button>
+          <div class="toolbar-left">
+            <div class="seg-group" role="tablist" aria-label="Library view">
+              <button type="button" id="view-tracks-btn" class="seg-btn active">Tracks</button>
+              <button type="button" id="view-albums-btn" class="seg-btn">Albums</button>
+            </div>
+            <div class="search-box">
+              <input id="search-input" type="text" placeholder="Search title, artist, album... (press /)">
+              <button type="button" id="search-clear-btn" class="search-clear hidden" title="Clear search">×</button>
+            </div>
+            <button type="button" id="search-btn" class="btn btn-primary">Search</button>
           </div>
-          <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
-            <span class="view-switch">
-              <button type="button" id="view-tracks-btn" class="btn btn-sm view-btn active">Tracks</button>
-              <button type="button" id="view-albums-btn" class="btn btn-sm view-btn">Albums</button>
-            </span>
-            <select id="quick-playlist-select" style="width:auto; min-width:140px;" title="Target playlist for + PL button">
-              <option value="">+ Playlist...</option>
-            </select>
-            <span id="library-stats" class="muted">0 tracks</span>
-            <button type="button" id="hydrate-all-btn" class="btn btn-sm">Download Missing (Cloud)</button>
+          <div class="toolbar-right">
+            <button type="button" id="open-album-tools-btn" class="btn">Tools</button>
             <button type="button" id="refresh-btn" class="btn">Refresh</button>
           </div>
         </div>
-        <div id="hydrate-status-bar" class="playlist-card hidden">
-          <span id="hydrate-status-text"></span>
-          <button type="button" id="hydrate-cancel-btn" class="btn btn-sm btn-danger">Stop</button>
+
+        <!-- Filter bar: Tracks mode -->
+        <div id="tracks-filter-bar" class="filter-bar">
+          <div class="chips" role="group" aria-label="Track filters">
+            <button type="button" class="chip active" data-track-filter="all">All</button>
+            <button type="button" class="chip" data-track-filter="starred">★ Starred</button>
+            <button type="button" class="chip" data-track-filter="lazy">Lazy (0 B)</button>
+            <button type="button" class="chip" data-track-filter="flac">FLAC</button>
+            <span id="library-stats" class="mono muted" style="margin-left:6px;">0 tracks</span>
+          </div>
+          <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+            <select id="album-filter" style="width:auto; min-width:160px; max-width:220px;">
+              <option value="">All Albums</option>
+            </select>
+            <select id="quick-playlist-select" style="width:auto; min-width:140px; max-width:200px;" title="Target playlist for + PL button">
+              <option value="">+ Playlist...</option>
+            </select>
+          </div>
         </div>
+
+        <!-- Filter bar: Albums mode -->
+        <div id="albums-filter-bar" class="filter-bar hidden">
+          <div class="chips" role="group" aria-label="Album filters">
+            <button type="button" class="chip active" data-album-filter="all">All Albums</button>
+            <button type="button" class="chip" data-album-filter="starred">★ Starred (<span id="starred-albums-chip-count">0</span>)</button>
+            <button type="button" class="chip" data-album-filter="incomplete">Incomplete (≥5)</button>
+          </div>
+          <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+            <button type="button" id="hydrate-full-albums-btn" class="btn btn-sm">Download Incomplete (≥5)</button>
+            <button type="button" id="hydrate-all-btn" class="btn btn-sm">Download All Missing</button>
+          </div>
+        </div>
+
+        <!-- Contextual Album Banner (when filtering a single album) -->
+        <div id="album-context-bar" class="hidden">
+          <div class="album-ctx-left">
+            <div id="album-ctx-cover" class="album-ctx-cover">♪</div>
+            <div style="min-width:0;">
+              <div style="font-weight:bold; font-size:14px;" id="album-ctx-title"></div>
+              <div class="muted" id="album-ctx-meta"></div>
+            </div>
+          </div>
+          <div class="actions">
+            <button type="button" id="album-ctx-hydrate-btn" class="btn btn-sm btn-primary hidden">Download Missing</button>
+            <button type="button" id="album-ctx-cover-btn" class="btn btn-sm">Set Cover</button>
+            <button type="button" id="album-ctx-manage-btn" class="btn btn-sm">Manage Album</button>
+            <button type="button" id="album-ctx-back-btn" class="btn btn-sm">← Back</button>
+          </div>
+        </div>
+
+        <!-- Tracks Table -->
         <div id="tracks-table-wrap" class="table-wrap">
-          <table border="1" cellspacing="0" cellpadding="6">
+          <table>
             <thead>
               <tr>
-                <th style="width:28px;" title="Drag to reorder"></th>
-                <th>Art</th>
-                <th class="sortable-th" data-sort="starred" style="cursor:pointer; user-select:none;">★</th>
-                <th class="sortable-th" data-sort="title" style="cursor:pointer; user-select:none;">Title</th>
-                <th class="sortable-th" data-sort="artist" style="cursor:pointer; user-select:none;">Artist</th>
-                <th class="sortable-th" data-sort="album" style="cursor:pointer; user-select:none;">Album</th>
-                <th class="sortable-th" data-sort="format" style="cursor:pointer; user-select:none;">Format</th>
-                <th class="sortable-th" data-sort="source" style="cursor:pointer; user-select:none;">Source</th>
-                <th class="sortable-th" data-sort="added" style="cursor:pointer; user-select:none;">Added</th>
-                <th>Actions</th>
+                <th style="width:26px;" title="Drag to reorder"></th>
+                <th style="width:46px;">Art</th>
+                <th class="sortable-th" data-sort="starred" style="width:38px;">★</th>
+                <th class="sortable-th" data-sort="title">Title</th>
+                <th class="sortable-th" data-sort="artist">Artist</th>
+                <th class="sortable-th" data-sort="album">Album</th>
+                <th class="sortable-th" data-sort="format">Format</th>
+                <th class="sortable-th" data-sort="source">Source</th>
+                <th class="sortable-th" data-sort="added">Added</th>
+                <th style="width:108px;">Actions</th>
               </tr>
             </thead>
             <tbody id="tracks-tbody">
@@ -220,337 +808,86 @@
             </tbody>
           </table>
         </div>
+
+        <!-- Albums Grid -->
         <div id="albums-grid" class="albums-grid hidden"></div>
+
+        <!-- Starred Albums List -->
+        <div id="starred-albums-wrap" class="hidden">
+          <div class="toolbar" style="margin-bottom:8px;">
+            <span id="starred-albums-count" class="muted mono">0 starred albums</span>
+            <button type="button" id="refresh-starred-albums-btn" class="btn btn-sm">Refresh Starred</button>
+          </div>
+          <div id="starred-albums-list" class="muted">Loading starred albums...</div>
+        </div>
+
         <input type="file" id="quick-album-cover-input" accept="image/*" class="hidden">
-      </fieldset>
-    </section>
-
-    <!-- SEARCH TAB -->
-    <section id="tab-search" class="tab-view hidden">
-      <fieldset>
-        <legend>Unified Search (Local Library &amp; External Providers)</legend>
-        <form id="form-discover-search" class="toolbar" style="margin-bottom:12px;">
-          <div class="search-wrap" style="flex:1;">
-            <input id="discover-search-input" type="text" name="q" required placeholder="Search local library and YouTube / SoundCloud / Hitmos...">
-            <button type="submit" class="btn">Search</button>
-          </div>
-          <span id="discover-search-status" class="muted"></span>
-        </form>
-
-        <h3 style="margin:10px 0 6px 0; font-size:13px;">Local Library Matches</h3>
-        <div id="discover-local-results" class="muted" style="margin-bottom:14px;">Enter a query above to search.</div>
-
-        <h3 style="margin:10px 0 6px 0; font-size:13px;">External Candidates</h3>
-        <div class="table-wrap">
-          <table border="1" cellspacing="0" cellpadding="6">
-            <thead>
-              <tr>
-                <th>Title</th>
-                <th>Artist</th>
-                <th>Album</th>
-                <th>Duration</th>
-                <th>Source</th>
-                <th>Actions</th>
-              </tr>
-            </thead>
-            <tbody id="discover-external-tbody">
-              <tr><td colspan="6" class="muted">No external results yet.</td></tr>
-            </tbody>
-          </table>
-        </div>
-      </fieldset>
-    </section>
-
-    <!-- IMPORT TAB -->
-    <section id="tab-import" class="tab-view hidden">
-      <div class="grid-3">
-        <fieldset>
-          <legend>Import from URL</legend>
-          <form id="form-import-url">
-            <label class="field">
-              <span>URL (YouTube / SoundCloud / Hitmos / Deezer)</span>
-              <input type="url" name="url" required placeholder="https://www.youtube.com/watch?v=...">
-            </label>
-            <label class="field">
-              <span>Title (optional)</span>
-              <input type="text" name="title" placeholder="Track title">
-            </label>
-            <label class="field">
-              <span>Artist (optional)</span>
-              <input type="text" name="artist" placeholder="Artist name">
-            </label>
-            <label class="field">
-              <span>Album (optional)</span>
-              <input type="text" name="album" placeholder="Album name">
-            </label>
-            <button type="submit" class="btn">Fetch &amp; Import</button>
-          </form>
-        </fieldset>
-
-        <fieldset>
-          <legend>Upload Audio File</legend>
-          <form id="form-import-file">
-            <div id="file-drop-zone" class="drop-zone">
-              <label class="field" style="margin-bottom:0;">
-                <span>Audio File (.flac, .mp3, .m4a, .opus, .ogg, .wav)</span>
-                <input id="single-file-input" type="file" name="file" accept=".flac,.mp3,.m4a,.opus,.ogg,.wav" required>
-              </label>
-            </div>
-            <label class="field">
-              <span>Title (optional)</span>
-              <input type="text" name="title" placeholder="Derived from filename if empty">
-            </label>
-            <label class="field">
-              <span>Artist (optional)</span>
-              <input type="text" name="artist" placeholder="Unknown Artist">
-            </label>
-            <div class="grid-2" style="gap:10px;">
-              <label class="field">
-                <span>Album (optional)</span>
-                <input type="text" name="album" placeholder="Album">
-              </label>
-              <label class="field">
-                <span>Track #</span>
-                <input type="number" name="track_number" min="0" placeholder="0">
-              </label>
-            </div>
-            <button type="submit" class="btn">Upload Track</button>
-          </form>
-        </fieldset>
-
-        <fieldset>
-          <legend>Batch Import (.zip)</legend>
-          <form id="form-import-zip">
-            <label class="field">
-              <span>Zip Archive</span>
-              <input type="file" name="file" accept=".zip,application/zip" required>
-            </label>
-            <label class="field">
-              <span>Album Name (optional)</span>
-              <input type="text" name="album" placeholder="Defaults to archive filename">
-            </label>
-            <label class="field">
-              <span>Artist (optional)</span>
-              <input type="text" name="artist" placeholder="Unknown Artist">
-            </label>
-            <button type="submit" class="btn">Extract &amp; Group Album</button>
-          </form>
-        </fieldset>
       </div>
-
-      <fieldset>
-        <legend>Import Local Folder (Torrents / Discographies)</legend>
-        <form id="form-import-folder">
-          <label class="field">
-            <span>Folder Path on Disk</span>
-            <div style="display:flex; gap:6px; align-items:center;">
-              <input id="import-folder-path" type="text" name="path" required placeholder="C:\Users\Razhinka\Downloads\Slipknot" style="flex:1;">
-              <button type="button" id="btn-explore-folder" class="btn">Explore</button>
-            </div>
-          </label>
-          <div class="grid-2" style="gap:10px;">
-            <label class="field">
-              <span>Artist Override (optional — reads from tags if empty)</span>
-              <input type="text" name="artist" placeholder="Auto from tags">
-            </label>
-            <label class="field">
-              <span>Album Override (optional — reads from tags / folder name)</span>
-              <input type="text" name="album" placeholder="Auto from tags / subfolder">
-            </label>
-          </div>
-          <label style="display:flex; align-items:center; gap:6px; margin-bottom:10px;">
-            <input type="checkbox" name="move"> Move files instead of copying (leave unchecked to keep torrent seeding)
-          </label>
-          <button type="submit" class="btn">Scan &amp; Import Folder</button>
-        </form>
-      </fieldset>
-      <fieldset>
-        <legend>Import Spotify Library (0 MB Lazy Storage)</legend>
-        <form id="form-import-spotify">
-          <label class="field">
-            <span>Exportify CSV, GDPR JSON (YourLibrary.json / Playlist*.json), or .zip</span>
-            <input type="file" name="file" accept=".csv,.json,.zip" required>
-          </label>
-          <label class="field">
-            <span>Playlist Filter (optional)</span>
-            <input type="text" name="playlist_filter" placeholder="Optional playlist filter (e.g. думайте)">
-          </label>
-          <label style="display:flex; align-items:center; gap:6px; margin-bottom:10px;">
-            <input type="checkbox" name="star_all"> Star all imported tracks (auto-starred for Liked Songs)
-          </label>
-          <button type="submit" class="btn">Import Spotify (0 MB)</button>
-        </form>
-      </fieldset>
     </section>
 
-    <!-- ALBUMS TAB -->
-    <section id="tab-albums" class="tab-view hidden">
-      <fieldset>
-        <legend>Starred Albums (★)</legend>
-        <div class="toolbar" style="margin-bottom:8px;">
-          <span id="starred-albums-count" class="muted">0 starred albums</span>
-          <button type="button" id="refresh-starred-albums-btn" class="btn btn-sm">Refresh Starred</button>
-        </div>
-        <div id="starred-albums-list" class="muted">Loading starred albums...</div>
-      </fieldset>
-      <div class="grid-2">
-        <fieldset>
-          <legend>Batch Rename Album</legend>
-          <form id="form-rename-album">
-            <label class="field">
-              <span>Existing Album Name</span>
-              <input id="rename-old-album" type="text" name="old_album" required placeholder="Old Album">
-            </label>
-            <label class="field">
-              <span>New Album Name</span>
-              <input type="text" name="new_album" required placeholder="New Album">
-            </label>
-            <label class="field">
-              <span>Set Artist (optional — leave blank to keep existing)</span>
-              <input type="text" name="artist" placeholder="Artist override">
-            </label>
-            <button type="submit" class="btn">Rename Album Tracks</button>
-          </form>
-        </fieldset>
-
-        <fieldset>
-          <legend>Detected Albums</legend>
-          <div style="display:flex; flex-wrap:wrap; gap:6px; align-items:center; margin-bottom:8px;">
-            <input id="albums-search-input" type="text" placeholder="Filter detected albums..." style="flex:1; min-width:160px; margin-bottom:0;">
-            <button type="button" id="hydrate-full-albums-btn" class="btn btn-sm">Download All Incomplete (&ge;5 tracks)</button>
-          </div>
-          <label style="display:flex; align-items:center; gap:6px; margin-bottom:8px; font-size:12px;">
-            <input type="checkbox" id="albums-only-incomplete"> Show only incomplete albums (&ge;5 tracks with missing audio)
-          </label>
-          <div id="albums-list" class="muted">Loading albums...</div>
-        </fieldset>
-      </div>
-
-      <div class="grid-2" style="align-items:start;">
-        <fieldset>
-          <legend>Discover &amp; Import New Album (Deezer / iTunes)</legend>
-          <form id="form-discover-album" style="display:flex; gap:6px; margin-bottom:8px;">
-            <input id="discover-album-query" type="text" required placeholder="e.g. Gorillaz Demon Days or пазнякс большие дети" style="flex:1;">
-            <button type="submit" id="discover-album-btn" class="btn">Search Catalog</button>
-          </form>
-          <div id="discover-album-results" class="muted">Search by artist or album name to inspect tracklist, order, features &amp; cover.</div>
-          <div id="discover-album-preview" class="hidden" style="margin-top:10px; border-top:1px solid var(--border); padding-top:10px;"></div>
-        </fieldset>
-
-        <fieldset>
-          <legend>Import Full Album from YouTube Video (Timestamps)</legend>
-          <form id="form-inspect-yt-album" style="display:flex; gap:6px; margin-bottom:8px;">
-            <input id="yt-album-url" type="url" required placeholder="https://www.youtube.com/watch?v=..." style="flex:1;">
-            <button type="submit" id="yt-inspect-btn" class="btn">Inspect Chapters</button>
-          </form>
-          <div id="yt-album-preview" class="muted">Paste a full-album YouTube video URL; chapters or description timestamps will be split via ffmpeg.</div>
-        </fieldset>
-      </div>
-
-      <fieldset>
-        <legend>Upload Album Cover</legend>
-        <form id="form-album-cover">
-          <div class="grid-2" style="gap:10px;">
-            <label class="field">
-              <span>Album Name</span>
-              <input id="album-cover-name" type="text" name="album" required placeholder="Album name">
-            </label>
-            <label class="field">
-              <span>Cover Image (JPEG / PNG / WebP / GIF)</span>
-              <input id="album-cover-file" type="file" name="file" accept="image/*" required>
-            </label>
-          </div>
-          <button type="submit" class="btn">Apply Cover to Entire Album</button>
-        </form>
-      </fieldset>
-
-      <fieldset>
-        <legend>Strip Artist / Prefix from Track Titles</legend>
-        <form id="form-strip-prefix">
-          <div class="grid-2" style="gap:10px;">
-            <label class="field">
-              <span>Album Filter (optional — leave blank for all tracks)</span>
-              <input id="strip-prefix-album" type="text" name="album" placeholder="All albums">
-            </label>
-            <label class="field">
-              <span>Custom Prefix (optional — defaults to &quot;&lt;Artist&gt; - &quot;)</span>
-              <input type="text" name="prefix" placeholder="e.g. Artist - ">
-            </label>
-          </div>
-          <button type="submit" class="btn">Strip Artist / Prefix from Track Titles</button>
-        </form>
-      </fieldset>
-    </section>
-
-    <!-- PLAYLISTS TAB -->
+    <!-- TAB 2: PLAYLISTS -->
     <section id="tab-playlists" class="tab-view hidden">
-      <div class="grid-2" style="align-items:start;">
-        <div>
-          <fieldset>
-            <legend>Create New Playlist</legend>
-            <form id="form-create-playlist">
-              <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:flex-end;">
-                <label class="field" style="flex:1; min-width:130px; margin-bottom:0;">
-                  <span>Name</span>
-                  <input type="text" name="name" id="pl-create-name" required placeholder="Late Night FLACs">
-                </label>
-                <label class="field" style="flex:1; min-width:130px; margin-bottom:0;">
-                  <span>Comment (optional)</span>
-                  <input type="text" name="comment" id="pl-create-comment" placeholder="Curated favorites">
-                </label>
-                <button type="submit" class="btn">Create</button>
+      <div class="split-layout">
+        <div class="panel">
+          <div class="panel-header">
+            <h2 class="panel-title">Playlists</h2>
+          </div>
+          <form id="form-create-playlist" style="margin-bottom:12px;">
+            <div style="display:flex; flex-direction:column; gap:6px;">
+              <input type="text" name="name" id="pl-create-name" required placeholder="New playlist name...">
+              <div style="display:flex; gap:6px;">
+                <input type="text" name="comment" id="pl-create-comment" placeholder="Comment (optional)" style="flex:1;">
+                <button type="submit" class="btn btn-primary">+ Create</button>
               </div>
-            </form>
-          </fieldset>
-
-          <fieldset>
-            <legend>Playlists</legend>
-            <div id="playlists-list" class="muted">Loading playlists...</div>
-            <input type="file" id="quick-playlist-cover-input" accept="image/*" class="hidden">
-          </fieldset>
+            </div>
+          </form>
+          <div id="playlists-list" class="muted">Loading playlists...</div>
+          <input type="file" id="quick-playlist-cover-input" accept="image/*" class="hidden">
         </div>
 
-        <fieldset>
-          <legend>Selected Playlist Editor</legend>
-          <div id="pl-editor-empty" class="muted">Select a playlist on the left and click <strong>Open</strong>, or create a new playlist.</div>
+        <div class="panel">
+          <div id="pl-editor-empty" class="muted" style="padding:24px 8px; text-align:center;">
+            Select a playlist on the left to inspect and edit its tracks, or create a new one.
+          </div>
           <div id="pl-editor-panel" class="hidden">
-            <form id="form-playlist" style="margin-bottom:12px;">
+            <form id="form-playlist" style="margin-bottom:14px;">
               <input type="hidden" name="id" id="pl-id">
-              <div style="display:flex; gap:12px; align-items:flex-start; margin-bottom:10px;">
+              <div style="display:flex; gap:14px; align-items:flex-start; flex-wrap:wrap;">
                 <div style="display:flex; flex-direction:column; align-items:center; gap:4px;">
-                  <div id="pl-editor-cover" class="pl-editor-cover">♪</div>
-                  <button type="button" id="pl-editor-cover-btn" class="btn btn-sm">Upload Cover</button>
+                  <div id="pl-editor-cover" class="pl-editor-cover" title="Click to upload cover">♪</div>
+                  <button type="button" id="pl-editor-cover-btn" class="btn btn-sm">Cover</button>
                 </div>
-                <div style="flex:1; min-width:0;">
+                <div style="flex:1; min-width:200px;">
                   <label class="field">
                     <span>Playlist Name</span>
                     <input type="text" name="name" id="pl-name" required>
                   </label>
-                  <label class="field" style="margin-bottom:6px;">
-                    <span>Comment (optional)</span>
-                    <input type="text" name="comment" id="pl-comment">
+                  <label class="field">
+                    <span>Comment</span>
+                    <input type="text" name="comment" id="pl-comment" placeholder="Optional description">
                   </label>
-                  <div style="display:flex; gap:8px; align-items:center;">
-                    <button type="submit" class="btn btn-sm">Save Metadata</button>
-                    <button type="button" id="pl-close-btn" class="btn btn-sm">Close</button>
+                  <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                    <button type="submit" class="btn btn-primary btn-sm">Save Metadata</button>
+                    <button type="button" id="pl-editor-hydrate-btn" class="btn btn-sm">Download Missing</button>
+                    <button type="button" id="pl-editor-delete-btn" class="btn btn-sm btn-danger">Delete Playlist</button>
                   </div>
                 </div>
               </div>
             </form>
 
-            <div style="margin-bottom:12px;">
+            <div style="margin-bottom:14px;">
               <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
                 <strong style="font-size:12px;">Tracklist (<span id="pl-track-count">0</span>)</strong>
-                <span class="muted" style="font-size:11px;">Drag ⋮⋮ or use ↑/↓ to reorder</span>
+                <span class="muted" style="font-size:11px;">Drag ⋮⋮ or use ↑/↓</span>
               </div>
-              <div class="table-wrap" style="max-height:300px; overflow-y:auto; border:1px solid #888888;">
-                <table border="1" cellspacing="0" cellpadding="4">
+              <div class="table-wrap" style="max-height:340px; overflow-y:auto;">
+                <table>
                   <thead>
                     <tr>
-                      <th style="width:28px;" title="Drag to reorder"></th>
-                      <th style="width:28px;">#</th>
+                      <th style="width:26px;"></th>
+                      <th style="width:30px;">#</th>
                       <th>Track</th>
-                      <th style="width:120px;">Actions</th>
+                      <th style="width:128px;">Actions</th>
                     </tr>
                   </thead>
                   <tbody id="pl-tracks-tbody"></tbody>
@@ -560,11 +897,225 @@
 
             <div>
               <strong style="font-size:12px; display:block; margin-bottom:4px;">Quick Add Tracks</strong>
-              <input type="text" id="pl-track-search" placeholder="Search library by title, artist, or album...">
+              <input type="text" id="pl-track-search" placeholder="Filter full library by title, artist, or album...">
               <div id="pl-track-search-results" class="pl-search-results"></div>
             </div>
           </div>
-        </fieldset>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: DISCOVER -->
+    <section id="tab-discover" class="tab-view hidden">
+      <div class="panel">
+        <div class="panel-header">
+          <div class="seg-group" role="tablist" aria-label="Discover mode">
+            <button type="button" class="seg-btn active" data-discover-mode="tracks">Tracks</button>
+            <button type="button" class="seg-btn" data-discover-mode="albums">Albums Catalog</button>
+          </div>
+          <span id="discover-search-status" class="muted mono"></span>
+        </div>
+
+        <!-- Discover Tracks -->
+        <div id="discover-mode-tracks">
+          <form id="form-discover-search" class="toolbar" style="margin-bottom:12px;">
+            <input id="discover-search-input" type="text" name="q" required placeholder="Search local library and YouTube / SoundCloud / Hitmos..." style="flex:1; min-width:220px;">
+            <button type="submit" class="btn btn-primary">Search</button>
+          </form>
+
+          <h3 class="panel-title" style="margin:8px 0 6px;">Local Library Matches</h3>
+          <div id="discover-local-results" class="muted" style="margin-bottom:14px;">Enter a query above to search.</div>
+
+          <h3 class="panel-title" style="margin:8px 0 6px;">External Candidates</h3>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Title</th>
+                  <th>Artist</th>
+                  <th>Album</th>
+                  <th>Duration</th>
+                  <th>Source</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="discover-external-tbody">
+                <tr><td colspan="6" class="muted">No external results yet.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Discover Albums Catalog -->
+        <div id="discover-mode-albums" class="hidden">
+          <form id="form-discover-album" class="toolbar" style="margin-bottom:12px;">
+            <input id="discover-album-query" type="text" required placeholder="Search Deezer / iTunes catalog (e.g. Gorillaz Demon Days)..." style="flex:1; min-width:220px;">
+            <button type="submit" id="discover-album-btn" class="btn btn-primary">Search Catalog</button>
+          </form>
+          <div class="grid-2" style="align-items:start;">
+            <div>
+              <h3 class="panel-title" style="margin:0 0 8px;">Catalog Results</h3>
+              <div id="discover-album-results" class="muted">Search by artist or album name to inspect tracklist, order, features &amp; cover.</div>
+            </div>
+            <div>
+              <h3 class="panel-title" style="margin:0 0 8px;">Album Preview</h3>
+              <div id="discover-album-preview" class="muted">Select an album on the left and click Preview.</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 4: IMPORT -->
+    <section id="tab-import" class="tab-view hidden">
+      <div class="panel">
+        <div class="panel-header">
+          <div class="seg-group" role="tablist" aria-label="Import method">
+            <button type="button" class="seg-btn active" data-import-mode="folder">Local Folder</button>
+            <button type="button" class="seg-btn" data-import-mode="files">Files &amp; ZIP</button>
+            <button type="button" class="seg-btn" data-import-mode="url">URL &amp; YouTube</button>
+            <button type="button" class="seg-btn" data-import-mode="spotify">Spotify (0 MB)</button>
+          </div>
+        </div>
+
+        <!-- Local Folder -->
+        <div id="import-mode-folder">
+          <h3 class="panel-title" style="margin:0 0 10px;">Import Local Folder (Torrents / Discographies)</h3>
+          <form id="form-import-folder">
+            <label class="field">
+              <span>Folder Path on Disk</span>
+              <div style="display:flex; gap:6px; align-items:center;">
+                <input id="import-folder-path" type="text" name="path" required placeholder="C:\Users\Razhinka\Downloads\Album" style="flex:1;">
+                <button type="button" id="btn-explore-folder" class="btn">Explore</button>
+              </div>
+            </label>
+            <div class="grid-2" style="gap:10px;">
+              <label class="field">
+                <span>Artist Override (optional — reads from tags if empty)</span>
+                <input type="text" name="artist" placeholder="Auto from tags">
+              </label>
+              <label class="field">
+                <span>Album Override (optional — reads from tags / folder name)</span>
+                <input type="text" name="album" placeholder="Auto from tags / subfolder">
+              </label>
+            </div>
+            <label class="checkbox-row">
+              <input type="checkbox" name="move"> Move files instead of copying (leave unchecked to keep torrent seeding)
+            </label>
+            <button type="submit" class="btn btn-primary">Scan &amp; Import Folder</button>
+          </form>
+        </div>
+
+        <!-- Files & ZIP -->
+        <div id="import-mode-files" class="hidden">
+          <div class="grid-2">
+            <div>
+              <h3 class="panel-title" style="margin:0 0 10px;">Upload Audio File</h3>
+              <form id="form-import-file">
+                <div id="file-drop-zone" class="drop-zone">
+                  <label class="field" style="margin-bottom:0;">
+                    <span>Audio File (.flac, .mp3, .m4a, .opus, .ogg, .wav)</span>
+                    <input id="single-file-input" type="file" name="file" accept=".flac,.mp3,.m4a,.opus,.ogg,.wav" required>
+                  </label>
+                </div>
+                <label class="field">
+                  <span>Title (optional)</span>
+                  <input type="text" name="title" placeholder="Derived from filename if empty">
+                </label>
+                <label class="field">
+                  <span>Artist (optional)</span>
+                  <input type="text" name="artist" placeholder="Unknown Artist">
+                </label>
+                <div class="grid-2" style="gap:10px;">
+                  <label class="field">
+                    <span>Album (optional)</span>
+                    <input type="text" name="album" placeholder="Album">
+                  </label>
+                  <label class="field">
+                    <span>Track #</span>
+                    <input type="number" name="track_number" min="0" placeholder="0">
+                  </label>
+                </div>
+                <button type="submit" class="btn btn-primary">Upload Track</button>
+              </form>
+            </div>
+
+            <div>
+              <h3 class="panel-title" style="margin:0 0 10px;">Batch Import (.zip)</h3>
+              <form id="form-import-zip">
+                <label class="field">
+                  <span>Zip Archive</span>
+                  <input type="file" name="file" accept=".zip,application/zip" required>
+                </label>
+                <label class="field">
+                  <span>Album Name (optional)</span>
+                  <input type="text" name="album" placeholder="Defaults to archive filename">
+                </label>
+                <label class="field">
+                  <span>Artist (optional)</span>
+                  <input type="text" name="artist" placeholder="Unknown Artist">
+                </label>
+                <button type="submit" class="btn btn-primary">Extract &amp; Group Album</button>
+              </form>
+            </div>
+          </div>
+        </div>
+
+        <!-- URL & YouTube -->
+        <div id="import-mode-url" class="hidden">
+          <div class="grid-2" style="align-items:start;">
+            <div>
+              <h3 class="panel-title" style="margin:0 0 10px;">Import Track from URL</h3>
+              <form id="form-import-url">
+                <label class="field">
+                  <span>URL (YouTube / SoundCloud / Hitmos / Deezer)</span>
+                  <input type="url" name="url" required placeholder="https://www.youtube.com/watch?v=...">
+                </label>
+                <label class="field">
+                  <span>Title (optional)</span>
+                  <input type="text" name="title" placeholder="Track title">
+                </label>
+                <label class="field">
+                  <span>Artist (optional)</span>
+                  <input type="text" name="artist" placeholder="Artist name">
+                </label>
+                <label class="field">
+                  <span>Album (optional)</span>
+                  <input type="text" name="album" placeholder="Album name">
+                </label>
+                <button type="submit" class="btn btn-primary">Fetch &amp; Import</button>
+              </form>
+            </div>
+
+            <div>
+              <h3 class="panel-title" style="margin:0 0 10px;">Split Full Album from YouTube (Chapters)</h3>
+              <form id="form-inspect-yt-album" style="display:flex; gap:6px; margin-bottom:10px;">
+                <input id="yt-album-url" type="url" required placeholder="https://www.youtube.com/watch?v=..." style="flex:1;">
+                <button type="submit" id="yt-inspect-btn" class="btn btn-primary">Inspect</button>
+              </form>
+              <div id="yt-album-preview" class="muted">Paste a full-album YouTube video URL; chapters or description timestamps will be split via ffmpeg.</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Spotify -->
+        <div id="import-mode-spotify" class="hidden">
+          <h3 class="panel-title" style="margin:0 0 10px;">Import Spotify Library (0 MB Lazy Storage)</h3>
+          <form id="form-import-spotify">
+            <label class="field">
+              <span>Exportify CSV, GDPR JSON (YourLibrary.json / Playlist*.json), or .zip</span>
+              <input type="file" name="file" accept=".csv,.json,.zip" required>
+            </label>
+            <label class="field">
+              <span>Playlist Filter (optional)</span>
+              <input type="text" name="playlist_filter" placeholder="Optional playlist filter">
+            </label>
+            <label class="checkbox-row">
+              <input type="checkbox" name="star_all"> Star all imported tracks (auto-starred for Liked Songs)
+            </label>
+            <button type="submit" class="btn btn-primary">Import Spotify (0 MB)</button>
+          </form>
+        </div>
       </div>
     </section>
   </main>
@@ -572,53 +1123,138 @@
 
 <!-- EDIT TRACK MODAL -->
 <div id="edit-modal" class="modal-backdrop hidden">
-  <div class="modal">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="edit-modal-title">
     <div class="modal-header">
-      <h3>Edit Track &amp; Media</h3>
-      <button type="button" id="modal-close-btn" class="btn btn-sm" title="Close">Close</button>
+      <h3 id="edit-modal-title">Edit Track</h3>
+      <button type="button" id="modal-close-btn" class="btn btn-sm">Close</button>
+    </div>
+    <div class="modal-tabs">
+      <button type="button" class="modal-tab-btn active" data-edit-tab="meta">Metadata</button>
+      <button type="button" class="modal-tab-btn" data-edit-tab="media">Cover &amp; Audio</button>
     </div>
     <div class="modal-body">
-      <form id="form-edit-track">
-        <input type="hidden" id="edit-id">
-        <label class="field"><span>Title</span><input type="text" id="edit-title" required></label>
-        <label class="field"><span>Artist</span><input type="text" id="edit-artist" required></label>
-        <div class="grid-2" style="gap:10px;">
-          <label class="field"><span>Album</span><input type="text" id="edit-album"></label>
-          <label class="field"><span>Track #</span><input type="number" id="edit-track-number" min="0"></label>
+      <div class="edit-summary">
+        <div id="edit-summary-cover" class="cover-thumb" style="width:44px;height:44px;">♪</div>
+        <div style="min-width:0; flex:1;">
+          <div id="edit-summary-title" style="font-weight:bold; word-break:break-word;"></div>
+          <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap; margin-top:2px;">
+            <span id="edit-summary-id" class="track-id-sub"></span>
+            <span id="edit-summary-fmt"></span>
+          </div>
         </div>
-        <div class="grid-2" style="gap:10px;">
-          <label class="field"><span>Genre</span><input type="text" id="edit-genre"></label>
-          <label class="field"><span>Year</span><input type="number" id="edit-year" min="0"></label>
-        </div>
-        <label class="field"><span>External Cover URL</span><input type="url" id="edit-cover-url" placeholder="https://..."></label>
-        <label style="display:flex; align-items:center; gap:6px; margin-bottom:10px; font-weight:bold;">
-          <input type="checkbox" id="edit-starred"> ★ Starred (Pinned &amp; Synced)
-        </label>
-        <button type="submit" class="btn">Save Metadata</button>
-      </form>
-
-      <hr>
-      <form id="form-upload-cover">
-        <label class="field">
-          <span>Upload Cover Image (JPEG / PNG / WebP / GIF)</span>
-          <input type="file" id="cover-file-input" accept="image/*" required>
-        </label>
-        <button type="submit" class="btn">Upload Cover</button>
-      </form>
-
-      <hr>
-      <form id="form-hotswap-audio">
-        <label class="field">
-          <span>Hot-Swap Audio File (preserves ID, stars &amp; playlists)</span>
-          <input type="file" id="hotswap-file-input" accept=".flac,.mp3,.m4a,.opus,.ogg,.wav" required>
-        </label>
-        <button type="submit" class="btn">Hot-Swap Audio</button>
-      </form>
-
-      <hr>
-      <div>
-        <button type="button" id="modal-delete-btn" class="btn btn-danger">Delete Track</button>
       </div>
+
+      <div id="edit-panel-meta">
+        <form id="form-edit-track">
+          <input type="hidden" id="edit-id">
+          <label class="field"><span>Title</span><input type="text" id="edit-title" required></label>
+          <label class="field"><span>Artist</span><input type="text" id="edit-artist" required></label>
+          <label class="field"><span>Album Artist</span><input type="text" id="edit-album-artist" placeholder="Optional album artist"></label>
+          <label class="field"><span>Artists</span><textarea id="edit-artists" rows="2" placeholder="One artist per line (leave blank for auto-parse)"></textarea></label>
+          <div class="grid-2" style="gap:10px;">
+            <label class="field"><span>Album</span><input type="text" id="edit-album"></label>
+            <label class="field"><span>Track #</span><input type="number" id="edit-track-number" min="0"></label>
+          </div>
+          <div class="grid-2" style="gap:10px;">
+            <label class="field"><span>Genre</span><input type="text" id="edit-genre"></label>
+            <label class="field"><span>Year</span><input type="number" id="edit-year" min="0"></label>
+          </div>
+          <label class="field"><span>External Cover URL</span><input type="url" id="edit-cover-url" placeholder="https://..."></label>
+          <label class="checkbox-row" style="font-weight:bold;">
+            <input type="checkbox" id="edit-starred"> ★ Starred (Pinned &amp; Synced)
+          </label>
+          <button type="submit" class="btn btn-primary">Save Metadata</button>
+        </form>
+      </div>
+
+      <div id="edit-panel-media" class="hidden">
+        <form id="form-upload-cover">
+          <label class="field">
+            <span>Upload Cover Image (JPEG / PNG / WebP / GIF)</span>
+            <input type="file" id="cover-file-input" accept="image/*" required>
+          </label>
+          <button type="submit" class="btn btn-primary">Upload Cover</button>
+        </form>
+
+        <hr class="sep">
+        <form id="form-hotswap-audio">
+          <label class="field">
+            <span>Hot-Swap Audio File (preserves ID, stars &amp; playlists)</span>
+            <input type="file" id="hotswap-file-input" accept=".flac,.mp3,.m4a,.opus,.ogg,.wav" required>
+          </label>
+          <button type="submit" class="btn">Hot-Swap Audio</button>
+        </form>
+
+        <div class="danger-zone">
+          <div>
+            <strong style="font-size:12px;">Delete Track</strong>
+            <div class="muted">Removes the track from disk and database.</div>
+          </div>
+          <button type="button" id="modal-delete-btn" class="btn btn-danger">Delete Track</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ALBUM & BATCH TOOLS MODAL -->
+<div id="album-tools-modal" class="modal-backdrop hidden">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="album-tools-title">
+    <div class="modal-header">
+      <h3 id="album-tools-title">Album &amp; Batch Tools</h3>
+      <button type="button" id="album-tools-close-btn" class="btn btn-sm">Close</button>
+    </div>
+    <div class="modal-body">
+      <h4 class="panel-title" style="margin:0 0 8px;">Batch Rename Album</h4>
+      <form id="form-rename-album">
+        <div class="grid-2" style="gap:10px;">
+          <label class="field">
+            <span>Existing Album Name</span>
+            <input id="rename-old-album" type="text" name="old_album" required placeholder="Old Album">
+          </label>
+          <label class="field">
+            <span>New Album Name</span>
+            <input type="text" name="new_album" required placeholder="New Album">
+          </label>
+        </div>
+        <label class="field">
+          <span>Set Artist (optional — leave blank to keep existing)</span>
+          <input type="text" name="artist" placeholder="Artist override">
+        </label>
+        <button type="submit" class="btn btn-primary">Rename Album Tracks</button>
+      </form>
+
+      <hr class="sep">
+      <h4 class="panel-title" style="margin:0 0 8px;">Upload Album Cover</h4>
+      <form id="form-album-cover">
+        <div class="grid-2" style="gap:10px;">
+          <label class="field">
+            <span>Album Name</span>
+            <input id="album-cover-name" type="text" name="album" required placeholder="Album name">
+          </label>
+          <label class="field">
+            <span>Cover Image (JPEG / PNG / WebP / GIF)</span>
+            <input id="album-cover-file" type="file" name="file" accept="image/*" required>
+          </label>
+        </div>
+        <button type="submit" class="btn">Apply Cover to Entire Album</button>
+      </form>
+
+      <hr class="sep">
+      <h4 class="panel-title" style="margin:0 0 8px;">Strip Artist / Prefix from Track Titles</h4>
+      <form id="form-strip-prefix">
+        <div class="grid-2" style="gap:10px;">
+          <label class="field">
+            <span>Album Filter (optional — blank for all)</span>
+            <input id="strip-prefix-album" type="text" name="album" placeholder="All albums">
+          </label>
+          <label class="field">
+            <span>Custom Prefix (defaults to &quot;&lt;Artist&gt; - &quot;)</span>
+            <input type="text" name="prefix" placeholder="e.g. Artist - ">
+          </label>
+        </div>
+        <button type="submit" class="btn">Strip Prefix</button>
+      </form>
     </div>
   </div>
 </div>
@@ -630,9 +1266,14 @@
   let tracksCache = [];
   let allTracksCache = [];
   let trackSortKey = "";
-  let trackSortDir = 1; // 1 = asc, -1 = desc
+  let trackSortDir = 1;
+  let trackFilterMode = "all"; // all | starred | lazy | flac
+  let albumFilterMode = "all"; // all | starred | incomplete
+  let libraryViewMode = "tracks"; // tracks | albums
+  let openedFromAlbumGrid = false;
   let knownAlbums = new Set();
   let playlistsCache = [];
+  let starredAlbumsCache = [];
   let toastTimer = null;
   let draggedTrackId = null;
 
@@ -657,6 +1298,17 @@
     return d.toISOString().slice(0, 10);
   }
 
+  function formatDuration(sec) {
+    if (!sec || sec <= 0) return "—";
+    const m = Math.floor(sec / 60);
+    const s = sec % 60;
+    return m + ":" + (s < 10 ? "0" : "") + s;
+  }
+
+  function isLazyTrack(t) {
+    return !t.file_ext && (!t.file_size_bytes || t.file_size_bytes === 0);
+  }
+
   function showToast(msg, kind) {
     const el = document.getElementById("toast");
     el.textContent = msg;
@@ -676,19 +1328,81 @@
     return data;
   }
 
-  // Tabs
+  // Theme Toggle
+  function updateThemeButton() {
+    const btn = document.getElementById("theme-toggle-btn");
+    const isDark = document.documentElement.dataset.theme === "dark";
+    btn.textContent = isDark ? "☀ Light" : "☾ Dark";
+  }
+  updateThemeButton();
+  document.getElementById("theme-toggle-btn").addEventListener("click", () => {
+    const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+    document.documentElement.dataset.theme = next;
+    try { localStorage.setItem("razhintify-theme", next); } catch (_) {}
+    updateThemeButton();
+  });
+
+  // Tabs + URL hash sync
+  function switchTab(tab, updateHash) {
+    const valid = ["library", "playlists", "discover", "import"];
+    if (!valid.includes(tab)) tab = "library";
+    document.querySelectorAll(".tab-btn").forEach(b => b.classList.toggle("active", b.dataset.tab === tab));
+    document.querySelectorAll(".tab-view").forEach(v => v.classList.toggle("hidden", v.id !== "tab-" + tab));
+    if (updateHash !== false) {
+      try { history.replaceState(null, "", "#" + tab); } catch (_) {}
+    }
+    if (tab === "playlists") loadPlaylists();
+    if (tab === "library" && libraryViewMode === "albums") {
+      renderAlbumTiles();
+      loadStarredAlbums();
+    }
+  }
+
   document.querySelectorAll(".tab-btn").forEach(btn => {
-    btn.addEventListener("click", () => {
-      document.querySelectorAll(".tab-btn").forEach(b => b.classList.remove("active"));
-      btn.classList.add("active");
-      const tab = btn.dataset.tab;
-      document.querySelectorAll(".tab-view").forEach(v => v.classList.add("hidden"));
-      document.getElementById("tab-" + tab).classList.remove("hidden");
-      if (tab === "albums") renderAlbums();
-      if (tab === "playlists") loadPlaylists();
-      if (tab === "albums") loadStarredAlbums();
+    btn.addEventListener("click", () => switchTab(btn.dataset.tab));
+  });
+
+  // Keyboard shortcuts
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      document.getElementById("edit-modal").classList.add("hidden");
+      document.getElementById("album-tools-modal").classList.add("hidden");
+      return;
+    }
+    if (e.key === "/" && !["INPUT", "TEXTAREA", "SELECT"].includes((document.activeElement || {}).tagName)) {
+      const libTab = document.getElementById("tab-library");
+      if (libTab && !libTab.classList.contains("hidden")) {
+        e.preventDefault();
+        document.getElementById("search-input").focus();
+      }
+    }
+  });
+
+  // Modal backdrop click close
+  ["edit-modal", "album-tools-modal"].forEach(id => {
+    const bd = document.getElementById(id);
+    bd.addEventListener("click", (e) => {
+      if (e.target === bd) bd.classList.add("hidden");
     });
   });
+
+  // Header & Nav Telemetry
+  function updateTelemetry() {
+    const src = allTracksCache.length > 0 ? allTracksCache : tracksCache;
+    const totalBytes = src.reduce((acc, t) => acc + (t.file_size_bytes || 0), 0);
+    const starredCount = src.filter(t => !!t.is_starred).length;
+    document.getElementById("header-stats").textContent =
+      src.length + " tracks · " + starredCount + " ★ · " + formatBytes(totalBytes);
+    document.getElementById("nav-count-tracks").textContent = src.length;
+    document.getElementById("nav-count-playlists").textContent = playlistsCache.length;
+    document.getElementById("starred-albums-chip-count").textContent = starredAlbumsCache.length;
+  }
+
+  // Library loading & filtering
+  function syncSearchClearBtn() {
+    const val = document.getElementById("search-input").value;
+    document.getElementById("search-clear-btn").classList.toggle("hidden", !val);
+  }
 
   async function loadTracks() {
     const q = document.getElementById("search-input").value.trim();
@@ -710,10 +1424,11 @@
         if (t.album) knownAlbums.add(t.album);
       });
       renderAlbumFilter();
+      renderAlbumContextBar();
       renderTracks();
       renderAlbumTiles();
-      renderAlbums();
       renderActivePlaylistEditor();
+      updateTelemetry();
     } catch (err) {
       showToast("Failed to load tracks: " + err.message, "error");
     }
@@ -726,46 +1441,61 @@
     const albums = Array.from(knownAlbums).sort((a, b) => a.localeCompare(b));
     sel.innerHTML = '<option value="">All Albums</option>' +
       albums.map(a => '<option value="' + escapeHtml(a) + '">' + escapeHtml(a) + '</option>').join("");
-    if (current && albums.includes(current)) {
-      sel.value = current;
-    }
+    if (current && albums.includes(current)) sel.value = current;
   }
 
-  function getSortedTracks(list) {
+  function renderAlbumContextBar() {
+    const bar = document.getElementById("album-context-bar");
+    const album = (document.getElementById("album-filter") || {}).value || "";
+    if (!album || libraryViewMode !== "tracks") {
+      bar.classList.add("hidden");
+      return;
+    }
+    const src = allTracksCache.length > 0 ? allTracksCache : tracksCache;
+    const albTracks = src.filter(t => (t.album || "") === album);
+    if (albTracks.length === 0) {
+      bar.classList.add("hidden");
+      return;
+    }
+    const cached = albTracks.filter(t => !isLazyTrack(t)).length;
+    const missing = albTracks.length - cached;
+    const totalBytes = albTracks.reduce((a, t) => a + (t.file_size_bytes || 0), 0);
+    const artists = Array.from(new Set(albTracks.map(t => t.artist).filter(Boolean)));
+    const artistLabel = artists.length === 1 ? artists[0] : (artists.length > 1 ? "Various Artists" : "Unknown Artist");
+    const coverTrack = albTracks[0];
+    const coverEl = document.getElementById("album-ctx-cover");
+    coverEl.innerHTML = '<img src="/api/tracks/' + encodeURIComponent(coverTrack.id) + '/cover?t=' + encodeURIComponent(coverTrack.updated_at || "") + '" onerror="this.style.display=\'none\'; this.parentNode.textContent=\'♪\';">';
+    document.getElementById("album-ctx-title").textContent = album;
+    document.getElementById("album-ctx-meta").textContent =
+      artistLabel + " · " + cached + "/" + albTracks.length + " downloaded · " + formatBytes(totalBytes);
+    document.getElementById("album-ctx-hydrate-btn").classList.toggle("hidden", missing === 0);
+    bar.classList.remove("hidden");
+  }
+
+  function getFilteredAndSortedTracks() {
+    let list = tracksCache.filter(t => {
+      if (trackFilterMode === "starred") return !!t.is_starred;
+      if (trackFilterMode === "lazy") return isLazyTrack(t);
+      if (trackFilterMode === "flac") return (t.file_ext || "").toUpperCase() === "FLAC";
+      return true;
+    });
     if (!trackSortKey) return list;
     const arr = list.slice();
     arr.sort((a, b) => {
       let cmp = 0;
       switch (trackSortKey) {
-        case "starred":
-          cmp = (a.is_starred ? 1 : 0) - (b.is_starred ? 1 : 0);
-          break;
-        case "title":
-          cmp = (a.title || "").localeCompare(b.title || "", undefined, { sensitivity: "base" });
-          break;
-        case "artist":
-          cmp = (a.artist || "").localeCompare(b.artist || "", undefined, { sensitivity: "base" });
-          break;
-        case "album":
-          cmp = (a.album || "").localeCompare(b.album || "", undefined, { sensitivity: "base" });
-          break;
-        case "format": {
-          const sa = a.file_size_bytes || 0;
-          const sb = b.file_size_bytes || 0;
+        case "starred": cmp = (a.is_starred ? 1 : 0) - (b.is_starred ? 1 : 0); break;
+        case "title": cmp = (a.title || "").localeCompare(b.title || "", undefined, { sensitivity: "base" }); break;
+        case "artist": cmp = (a.artist || "").localeCompare(b.artist || "", undefined, { sensitivity: "base" }); break;
+        case "album": cmp = (a.album || "").localeCompare(b.album || "", undefined, { sensitivity: "base" }); break;
+        case "format":
           cmp = (a.file_ext || "").localeCompare(b.file_ext || "", undefined, { sensitivity: "base" });
-          if (cmp === 0) cmp = sa - sb;
+          if (cmp === 0) cmp = (a.file_size_bytes || 0) - (b.file_size_bytes || 0);
           break;
-        }
-        case "source":
-          cmp = (a.source_type || "").localeCompare(b.source_type || "", undefined, { sensitivity: "base" });
-          break;
-        case "added":
-          cmp = (a.added_at || "").localeCompare(b.added_at || "");
-          break;
+        case "source": cmp = (a.source_type || "").localeCompare(b.source_type || "", undefined, { sensitivity: "base" }); break;
+        case "added": cmp = (a.added_at || "").localeCompare(b.added_at || ""); break;
       }
-      if (cmp === 0) {
-        cmp = (a.title || "").localeCompare(b.title || "", undefined, { sensitivity: "base" });
-      }
+      if (cmp === 0) cmp = (a.title || "").localeCompare(b.title || "", undefined, { sensitivity: "base" });
       return cmp * trackSortDir;
     });
     return arr;
@@ -775,20 +1505,15 @@
     document.querySelectorAll("th.sortable-th[data-sort]").forEach(th => {
       const base = th.dataset.baseLabel || th.textContent.replace(/\s*[▲▼]$/, "");
       th.dataset.baseLabel = base;
-      if (th.dataset.sort === trackSortKey) {
-        th.textContent = base + (trackSortDir === 1 ? " ▲" : " ▼");
-      } else {
-        th.textContent = base;
-      }
+      th.textContent = th.dataset.sort === trackSortKey ? (base + (trackSortDir === 1 ? " ▲" : " ▼")) : base;
     });
   }
 
   document.querySelectorAll("th.sortable-th[data-sort]").forEach(th => {
     th.addEventListener("click", () => {
       const key = th.dataset.sort;
-      if (trackSortKey === key) {
-        trackSortDir = -trackSortDir;
-      } else {
+      if (trackSortKey === key) trackSortDir = -trackSortDir;
+      else {
         trackSortKey = key;
         trackSortDir = (key === "added" || key === "starred" || key === "format") ? -1 : 1;
       }
@@ -797,27 +1522,66 @@
     });
   });
 
+  document.querySelectorAll("button[data-track-filter]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      trackFilterMode = btn.dataset.trackFilter;
+      document.querySelectorAll("button[data-track-filter]").forEach(b => b.classList.toggle("active", b === btn));
+      renderTracks();
+    });
+  });
+
+  document.querySelectorAll("button[data-album-filter]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      albumFilterMode = btn.dataset.albumFilter;
+      document.querySelectorAll("button[data-album-filter]").forEach(b => b.classList.toggle("active", b === btn));
+      syncAlbumViewSubpanels();
+      if (albumFilterMode === "starred") loadStarredAlbums();
+      else renderAlbumTiles();
+    });
+  });
+
+  function syncAlbumViewSubpanels() {
+    const isAlbums = libraryViewMode === "albums";
+    const showStarred = isAlbums && albumFilterMode === "starred";
+    document.getElementById("tracks-filter-bar").classList.toggle("hidden", isAlbums);
+    document.getElementById("albums-filter-bar").classList.toggle("hidden", !isAlbums);
+    document.getElementById("tracks-table-wrap").classList.toggle("hidden", isAlbums);
+    document.getElementById("albums-grid").classList.toggle("hidden", !isAlbums || showStarred);
+    document.getElementById("starred-albums-wrap").classList.toggle("hidden", !showStarred);
+    document.getElementById("view-tracks-btn").classList.toggle("active", !isAlbums);
+    document.getElementById("view-albums-btn").classList.toggle("active", isAlbums);
+    renderAlbumContextBar();
+  }
+
+  function setLibraryView(mode) {
+    libraryViewMode = mode === "albums" ? "albums" : "tracks";
+    syncAlbumViewSubpanels();
+    if (libraryViewMode === "albums") {
+      if (albumFilterMode === "starred") loadStarredAlbums();
+      else renderAlbumTiles();
+    }
+  }
+
   function renderTracks() {
     const tbody = document.getElementById("tracks-tbody");
-    const totalBytes = tracksCache.reduce((acc, t) => acc + (t.file_size_bytes || 0), 0);
-    const starredCount = tracksCache.filter(t => !!t.is_starred).length;
-    const cloudCount = tracksCache.filter(t => !!t.gdrive_file_id).length;
+    const list = getFilteredAndSortedTracks();
+    const totalBytes = list.reduce((acc, t) => acc + (t.file_size_bytes || 0), 0);
+    const lazyCount = list.filter(isLazyTrack).length;
 
     document.getElementById("library-stats").textContent =
-      tracksCache.length + " tracks (" + starredCount + " starred, " + cloudCount + " cloud) · " + formatBytes(totalBytes);
+      list.length + " shown" + (lazyCount ? " · " + lazyCount + " lazy" : "") + " · " + formatBytes(totalBytes);
 
-    if (tracksCache.length === 0) {
-      tbody.innerHTML = '<tr><td colspan="10" class="muted">No tracks found. Import audio in the Import tab.</td></tr>';
+    if (list.length === 0) {
+      tbody.innerHTML = '<tr><td colspan="10" class="muted" style="padding:18px;text-align:center;">No matching tracks found.</td></tr>';
       return;
     }
 
-    const sortedTracks = getSortedTracks(tracksCache);
-    tbody.innerHTML = sortedTracks.map(t => {
+    tbody.innerHTML = list.map(t => {
       const coverSrc = "/api/tracks/" + encodeURIComponent(t.id) + "/cover?t=" + encodeURIComponent(t.updated_at || "");
       const ext = (t.file_ext || "").toUpperCase();
       const fmtClass = ext === "FLAC" ? "badge badge-flac" : "badge badge-accent";
-      const fmtHtml = (!t.file_ext && (!t.file_size_bytes || t.file_size_bytes === 0))
-        ? '<span class="badge">LAZY · 0 B</span>'
+      const fmtHtml = isLazyTrack(t)
+        ? '<span class="badge badge-lazy">LAZY · 0 B</span>'
         : '<span class="' + fmtClass + '">' + escapeHtml(ext) + '</span> <span class="lcd-cell">' + formatBytes(t.file_size_bytes) + '</span>';
       return '<tr draggable="true" data-id="' + escapeHtml(t.id) + '">' +
         '<td class="drag-handle" title="Drag to reorder">⋮⋮</td>' +
@@ -837,16 +1601,13 @@
     }).join("");
   }
 
+  // Track Drag & Drop
   async function saveTrackOrder(movedTrack) {
     const albumSel = document.getElementById("album-filter");
     const filteredAlbum = albumSel ? albumSel.value : "";
-    let ids;
-    if (filteredAlbum) {
-      ids = tracksCache.map(t => t.id);
-    } else {
-      const targetAlbum = (movedTrack.album || "").toLowerCase();
-      ids = tracksCache.filter(t => (t.album || "").toLowerCase() === targetAlbum).map(t => t.id);
-    }
+    const ids = filteredAlbum
+      ? tracksCache.map(t => t.id)
+      : tracksCache.filter(t => (t.album || "").toLowerCase() === (movedTrack.album || "").toLowerCase()).map(t => t.id);
     if (!ids.length) return;
     try {
       await api("/api/tracks/reorder", {
@@ -878,30 +1639,23 @@
       e.dataTransfer.setData("text/plain", draggedTrackId);
     }
   });
-
   tracksTbody.addEventListener("dragover", (e) => {
     e.preventDefault();
     if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
     const targetRow = e.target.closest("tr[data-id]");
-    document.querySelectorAll("#tracks-tbody tr").forEach(tr => {
-      tr.classList.remove("drag-over-top", "drag-over-bottom");
-    });
+    document.querySelectorAll("#tracks-tbody tr").forEach(tr => tr.classList.remove("drag-over-top", "drag-over-bottom"));
     if (!targetRow || targetRow.dataset.id === draggedTrackId) return;
     const rect = targetRow.getBoundingClientRect();
-    const isTopHalf = (e.clientY - rect.top) < (rect.height / 2);
-    targetRow.classList.add(isTopHalf ? "drag-over-top" : "drag-over-bottom");
+    targetRow.classList.add((e.clientY - rect.top) < (rect.height / 2) ? "drag-over-top" : "drag-over-bottom");
   });
-
   tracksTbody.addEventListener("dragleave", (e) => {
     const row = e.target.closest("tr[data-id]");
     if (row) row.classList.remove("drag-over-top", "drag-over-bottom");
   });
-
   tracksTbody.addEventListener("dragend", () => {
     draggedTrackId = null;
     clearDragClasses();
   });
-
   tracksTbody.addEventListener("drop", async (e) => {
     e.preventDefault();
     const targetRow = e.target.closest("tr[data-id]");
@@ -909,12 +1663,10 @@
     const isTopHalf = targetRow ? targetRow.classList.contains("drag-over-top") : false;
     clearDragClasses();
     draggedTrackId = null;
-
     if (!sourceId || !targetRow || sourceId === targetRow.dataset.id) return;
     const fromIdx = tracksCache.findIndex(t => t.id === sourceId);
     const toIdx = tracksCache.findIndex(t => t.id === targetRow.dataset.id);
     if (fromIdx < 0 || toIdx < 0) return;
-
     const [moved] = tracksCache.splice(fromIdx, 1);
     let insertIdx = tracksCache.findIndex(t => t.id === targetRow.dataset.id);
     if (!isTopHalf) insertIdx += 1;
@@ -923,15 +1675,13 @@
     await saveTrackOrder(moved);
   });
 
-  document.getElementById("tracks-tbody").addEventListener("click", async (e) => {
+  tracksTbody.addEventListener("click", async (e) => {
     const btn = e.target.closest("button");
     if (!btn) return;
     const row = e.target.closest("tr");
     const id = row && row.dataset.id;
-    const idx = tracksCache.findIndex(t => t.id === id);
-    const track = idx >= 0 ? tracksCache[idx] : null;
+    const track = tracksCache.find(t => t.id === id);
     if (!track) return;
-
     const action = btn.dataset.action;
     if (action === "star") {
       try {
@@ -941,14 +1691,11 @@
           body: JSON.stringify({is_starred: !track.is_starred})
         });
         await loadTracks();
-      } catch (err) {
-        showToast(err.message, "error");
-      }
+      } catch (err) { showToast(err.message, "error"); }
     } else if (action === "add-to-pl") {
-      const sel = document.getElementById("quick-playlist-select");
-      const plId = sel ? sel.value : "";
+      const plId = (document.getElementById("quick-playlist-select") || {}).value || "";
       if (!plId) {
-        showToast("Select a target playlist in the toolbar first", "error");
+        showToast("Select a target playlist in the filter bar first", "error");
         return;
       }
       try {
@@ -959,18 +1706,91 @@
         });
         showToast('Added "' + track.title + '" to playlist', "ok");
         await loadPlaylists();
-      } catch (err) {
-        showToast(err.message, "error");
-      }
+      } catch (err) { showToast(err.message, "error"); }
     } else if (action === "edit") {
       openEditModal(track);
     }
+  });
+
+  // Search / Toolbar events
+  document.getElementById("search-btn").addEventListener("click", () => {
+    if (libraryViewMode === "albums" && albumFilterMode !== "starred") renderAlbumTiles();
+    else loadTracks();
+  });
+  document.getElementById("search-input").addEventListener("input", () => {
+    syncSearchClearBtn();
+    if (libraryViewMode === "albums" && albumFilterMode !== "starred") renderAlbumTiles();
+  });
+  document.getElementById("search-input").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      if (libraryViewMode === "albums" && albumFilterMode !== "starred") renderAlbumTiles();
+      else loadTracks();
+    }
+  });
+  document.getElementById("search-clear-btn").addEventListener("click", () => {
+    document.getElementById("search-input").value = "";
+    syncSearchClearBtn();
+    loadTracks();
+  });
+  document.getElementById("refresh-btn").addEventListener("click", () => {
+    loadTracks();
+    loadStarredAlbums();
+  });
+  document.getElementById("album-filter").addEventListener("change", () => {
+    openedFromAlbumGrid = false;
+    setLibraryView("tracks");
+    loadTracks();
+  });
+  document.getElementById("view-tracks-btn").addEventListener("click", () => setLibraryView("tracks"));
+  document.getElementById("view-albums-btn").addEventListener("click", () => {
+    const sel = document.getElementById("album-filter");
+    if (sel && sel.value !== "") {
+      sel.value = "";
+      loadTracks();
+    }
+    setLibraryView("albums");
+  });
+
+  // Album context bar actions
+  document.getElementById("album-ctx-back-btn").addEventListener("click", () => {
+    document.getElementById("album-filter").value = "";
+    if (openedFromAlbumGrid) {
+      openedFromAlbumGrid = false;
+      setLibraryView("albums");
+    }
+    loadTracks();
+  });
+  document.getElementById("album-ctx-hydrate-btn").addEventListener("click", () => {
+    const album = document.getElementById("album-filter").value;
+    if (album) startHydrate({ album: album });
+  });
+  document.getElementById("album-ctx-cover-btn").addEventListener("click", () => {
+    const album = document.getElementById("album-filter").value;
+    if (!album) return;
+    pendingAlbumCoverTarget = album;
+    quickAlbumCoverInput.value = "";
+    quickAlbumCoverInput.click();
+  });
+  document.getElementById("album-ctx-manage-btn").addEventListener("click", () => {
+    openAlbumToolsModal(document.getElementById("album-filter").value);
+  });
+
+  // Edit Track Modal
+  function switchEditModalTab(tab) {
+    document.querySelectorAll(".modal-tab-btn[data-edit-tab]").forEach(b => b.classList.toggle("active", b.dataset.editTab === tab));
+    document.getElementById("edit-panel-meta").classList.toggle("hidden", tab !== "meta");
+    document.getElementById("edit-panel-media").classList.toggle("hidden", tab !== "media");
+  }
+  document.querySelectorAll(".modal-tab-btn[data-edit-tab]").forEach(b => {
+    b.addEventListener("click", () => switchEditModalTab(b.dataset.editTab));
   });
 
   function openEditModal(t) {
     document.getElementById("edit-id").value = t.id;
     document.getElementById("edit-title").value = t.title || "";
     document.getElementById("edit-artist").value = t.artist || "";
+    document.getElementById("edit-album-artist").value = t.album_artist || "";
+    document.getElementById("edit-artists").value = (t.artists || []).join("\n");
     document.getElementById("edit-album").value = t.album || "";
     document.getElementById("edit-track-number").value = t.track_number || 0;
     document.getElementById("edit-genre").value = t.genre || "";
@@ -979,6 +1799,17 @@
     document.getElementById("edit-starred").checked = !!t.is_starred;
     document.getElementById("cover-file-input").value = "";
     document.getElementById("hotswap-file-input").value = "";
+
+    document.getElementById("edit-summary-title").textContent = t.title || "Untitled";
+    document.getElementById("edit-summary-id").textContent = t.id;
+    const ext = (t.file_ext || "").toUpperCase();
+    document.getElementById("edit-summary-fmt").innerHTML = isLazyTrack(t)
+      ? '<span class="badge badge-lazy">LAZY · 0 B</span>'
+      : '<span class="badge ' + (ext === "FLAC" ? "badge-flac" : "badge-accent") + '">' + escapeHtml(ext) + ' · ' + formatBytes(t.file_size_bytes) + '</span>';
+    document.getElementById("edit-summary-cover").innerHTML =
+      '<img src="/api/tracks/' + encodeURIComponent(t.id) + '/cover?t=' + encodeURIComponent(t.updated_at || "") + '" onerror="this.style.display=\'none\'; this.parentNode.textContent=\'♪\';">';
+
+    switchEditModalTab("meta");
     document.getElementById("edit-modal").classList.remove("hidden");
   }
 
@@ -995,14 +1826,14 @@
       document.getElementById("edit-modal").classList.add("hidden");
       showToast("Track deleted", "ok");
       await loadTracks();
-    } catch (err) {
-      showToast(err.message, "error");
-    }
+    } catch (err) { showToast(err.message, "error"); }
   });
 
   document.getElementById("form-edit-track").addEventListener("submit", async (e) => {
     e.preventDefault();
     const id = document.getElementById("edit-id").value;
+    const artistsText = document.getElementById("edit-artists").value || "";
+    const artistsArr = artistsText.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
     try {
       await api("/api/tracks/" + encodeURIComponent(id), {
         method: "PATCH",
@@ -1010,6 +1841,8 @@
         body: JSON.stringify({
           title: document.getElementById("edit-title").value,
           artist: document.getElementById("edit-artist").value,
+          album_artist: document.getElementById("edit-album-artist").value,
+          artists: artistsArr,
           album: document.getElementById("edit-album").value,
           track_number: parseInt(document.getElementById("edit-track-number").value || "0", 10),
           genre: document.getElementById("edit-genre").value,
@@ -1021,9 +1854,7 @@
       showToast("Metadata saved", "ok");
       document.getElementById("edit-modal").classList.add("hidden");
       await loadTracks();
-    } catch (err) {
-      showToast(err.message, "error");
-    }
+    } catch (err) { showToast(err.message, "error"); }
   });
 
   document.getElementById("form-upload-cover").addEventListener("submit", async (e) => {
@@ -1037,9 +1868,7 @@
       await api("/api/tracks/" + encodeURIComponent(id) + "/cover", {method: "POST", body: fd});
       showToast("Cover uploaded", "ok");
       await loadTracks();
-    } catch (err) {
-      showToast(err.message, "error");
-    }
+    } catch (err) { showToast(err.message, "error"); }
   });
 
   document.getElementById("form-hotswap-audio").addEventListener("submit", async (e) => {
@@ -1054,486 +1883,22 @@
       showToast("Audio hot-swapped successfully", "ok");
       document.getElementById("edit-modal").classList.add("hidden");
       await loadTracks();
-    } catch (err) {
-      showToast(err.message, "error");
-    }
+    } catch (err) { showToast(err.message, "error"); }
   });
 
-  // Imports
-  document.getElementById("form-import-url").addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const fd = new FormData(e.target);
-    try {
-      await api("/api/import/url", {
-        method: "POST",
-        headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({
-          url: fd.get("url"),
-          title: fd.get("title"),
-          artist: fd.get("artist"),
-          album: fd.get("album")
-        })
-      });
-      e.target.reset();
-      showToast("URL imported", "ok");
-      await loadTracks();
-    } catch (err) {
-      showToast(err.message, "error");
-    }
-  });
-
-  document.getElementById("form-import-file").addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const fd = new FormData(e.target);
-    try {
-      await api("/api/import/file", {method: "POST", body: fd});
-      e.target.reset();
-      showToast("Track uploaded", "ok");
-      await loadTracks();
-    } catch (err) {
-      showToast(err.message, "error");
-    }
-  });
-
-  const dropZone = document.getElementById("file-drop-zone");
-  dropZone.addEventListener("dragover", (e) => { e.preventDefault(); dropZone.classList.add("dragover"); });
-  dropZone.addEventListener("dragleave", () => dropZone.classList.remove("dragover"));
-  dropZone.addEventListener("drop", (e) => {
-    e.preventDefault();
-    dropZone.classList.remove("dragover");
-    if (e.dataTransfer && e.dataTransfer.files.length) {
-      document.getElementById("single-file-input").files = e.dataTransfer.files;
-    }
-  });
-
-  document.getElementById("form-import-zip").addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const fd = new FormData(e.target);
-    try {
-      const res = await api("/api/import/zip", {method: "POST", body: fd});
-      e.target.reset();
-      showToast("Imported " + (res.tracks ? res.tracks.length : 0) + " tracks", "ok");
-      await loadTracks();
-    } catch (err) {
-      showToast(err.message, "error");
-    }
-  });
-
-  document.getElementById("btn-explore-folder").addEventListener("click", async () => {
-    const btn = document.getElementById("btn-explore-folder");
-    const input = document.getElementById("import-folder-path");
-    const prevText = btn.textContent;
-    btn.disabled = true;
-    btn.textContent = "Opening...";
-    try {
-      const res = await api("/api/fs/pick-folder", {
-        method: "POST",
-        headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({ initialDir: input.value.trim() })
-      });
-      if (res && res.path) {
-        input.value = res.path;
-      }
-    } catch (err) {
-      showToast(err.message, "error");
-    } finally {
-      btn.disabled = false;
-      btn.textContent = prevText;
-    }
-  });
-
-  document.getElementById("form-import-folder").addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const form = e.target;
-    const pathVal = form.elements["path"].value.trim();
-    const artistVal = form.elements["artist"].value.trim();
-    const albumVal = form.elements["album"].value.trim();
-    const moveVal = !!form.elements["move"].checked;
-    try {
-      const res = await api("/api/import/folder", {
-        method: "POST",
-        headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({
-          path: pathVal,
-          artist: artistVal,
-          album: albumVal,
-          move: moveVal
-        })
-      });
-      form.reset();
-      showToast("Imported " + (res.imported || 0) + " tracks from folder", "ok");
-      await loadTracks();
-    } catch (err) {
-      showToast(err.message, "error");
-    }
-  });
-
-  document.getElementById("form-import-spotify").addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const form = e.target;
-    const fd = new FormData(form);
-    try {
-      const res = await api("/api/import/spotify", {method: "POST", body: fd});
-      form.reset();
-      showToast("Imported " + (res.tracks_imported || 0) + " tracks and " + (res.playlists_imported || 0) + " playlists (0 MB)", "ok");
-      await loadTracks();
-      await loadPlaylists();
-    } catch (err) {
-      showToast(err.message, "error");
-    }
-  });
-
-  // Unified Search
-  let discoverExternalCache = [];
-
-  function formatDuration(sec) {
-    if (!sec || sec <= 0) return "—";
-    const m = Math.floor(sec / 60);
-    const s = sec % 60;
-    return m + ":" + (s < 10 ? "0" : "") + s;
+  // Album & Batch Tools Modal
+  function openAlbumToolsModal(albumName) {
+    const val = albumName || "";
+    document.getElementById("rename-old-album").value = val;
+    document.getElementById("album-cover-name").value = val;
+    document.getElementById("strip-prefix-album").value = val;
+    document.getElementById("album-tools-modal").classList.remove("hidden");
   }
-
-  document.getElementById("form-discover-search").addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const q = document.getElementById("discover-search-input").value.trim();
-    if (!q) return;
-    const statusEl = document.getElementById("discover-search-status");
-    const localEl = document.getElementById("discover-local-results");
-    const extTbody = document.getElementById("discover-external-tbody");
-    statusEl.textContent = "Searching...";
-    try {
-      const res = await api("/api/search?q=" + encodeURIComponent(q));
-      const local = res.local || [];
-      discoverExternalCache = res.external || [];
-      statusEl.textContent = local.length + " local · " + discoverExternalCache.length + " external";
-
-      if (local.length === 0) {
-        localEl.innerHTML = '<span class="muted">No matching tracks in local library.</span>';
-      } else {
-        localEl.innerHTML = '<ul style="margin:0; padding-left:18px;">' +
-          local.map(t => {
-            const badge = (!t.file_ext && (!t.file_size_bytes || t.file_size_bytes === 0))
-              ? '<span class="badge">LAZY · 0 B</span>'
-              : '<span class="badge">' + escapeHtml((t.file_ext || "").toUpperCase()) + '</span>';
-            return '<li><strong>' + escapeHtml(t.title) + '</strong> — ' + escapeHtml(t.artist) +
-              (t.album ? ' <span class="muted">(' + escapeHtml(t.album) + ')</span>' : '') + ' ' + badge + '</li>';
-          }).join("") +
-          '</ul>';
-      }
-
-      if (discoverExternalCache.length === 0) {
-        extTbody.innerHTML = '<tr><td colspan="6" class="muted">No external candidates found.</td></tr>';
-      } else {
-        extTbody.innerHTML = discoverExternalCache.map((c, idx) =>
-          '<tr data-cand-idx="' + idx + '">' +
-            '<td><strong>' + escapeHtml(c.title) + '</strong></td>' +
-            '<td>' + escapeHtml(c.artist || "Unknown Artist") + '</td>' +
-            '<td>' + escapeHtml(c.album || "—") + '</td>' +
-            '<td class="lcd-cell">' + formatDuration(c.duration_sec) + '</td>' +
-            '<td><span class="badge">' + escapeHtml(c.provider || "external") + '</span></td>' +
-            '<td><div class="actions">' +
-              '<button type="button" class="btn btn-sm" data-discover-action="virtual">+ Library (0 MB)</button>' +
-              '<button type="button" class="btn btn-sm" data-discover-action="download">Download</button>' +
-            '</div></td>' +
-          '</tr>'
-        ).join("");
-      }
-    } catch (err) {
-      statusEl.textContent = "";
-      showToast("Search failed: " + err.message, "error");
-    }
+  document.getElementById("open-album-tools-btn").addEventListener("click", () => {
+    openAlbumToolsModal(document.getElementById("album-filter").value);
   });
-
-  document.getElementById("discover-external-tbody").addEventListener("click", async (e) => {
-    const btn = e.target.closest("button[data-discover-action]");
-    if (!btn) return;
-    const tr = btn.closest("tr");
-    const idx = parseInt(tr.dataset.candIdx, 10);
-    const cand = discoverExternalCache[idx];
-    if (!cand) return;
-    const download = btn.dataset.discoverAction === "download";
-    btn.disabled = true;
-    try {
-      await api("/api/library/add-virtual", {
-        method: "POST",
-        headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({candidate: cand, download: download, star: false})
-      });
-      showToast(download ? "Downloaded and added to library" : "Added to library (0 MB)", "ok");
-      await loadTracks();
-    } catch (err) {
-      showToast(err.message, "error");
-    } finally {
-      btn.disabled = false;
-    }
-  });
-
-  // Albums
-  function renderAlbums() {
-    const sourceTracks = allTracksCache.length > 0 ? allTracksCache : tracksCache;
-    const stats = {};
-    sourceTracks.forEach(t => {
-      const name = t.album || "(No Album)";
-      if (!stats[name]) stats[name] = { total: 0, cached: 0 };
-      stats[name].total += 1;
-      if (t.file_ext || (t.file_size_bytes && t.file_size_bytes > 0)) stats[name].cached += 1;
-    });
-    const el = document.getElementById("albums-list");
-    const filterEl = document.getElementById("albums-search-input");
-    const onlyIncompleteEl = document.getElementById("albums-only-incomplete");
-    const filter = filterEl ? filterEl.value.trim().toLowerCase() : "";
-    const onlyIncomplete = !!(onlyIncompleteEl && onlyIncompleteEl.checked);
-    const allKeys = Object.keys(stats).sort();
-    if (allKeys.length === 0) {
-      el.innerHTML = '<div class="muted">No albums yet.</div>';
-      return;
-    }
-    const keys = allKeys.filter(name => {
-      if (filter && !name.toLowerCase().includes(filter)) return false;
-      if (onlyIncomplete) {
-        const st = stats[name];
-        if (name === "(No Album)" || st.total < 5 || st.cached >= st.total) return false;
-      }
-      return true;
-    });
-    if (keys.length === 0) {
-      el.innerHTML = '<div class="muted">No matching albums.</div>';
-      return;
-    }
-    el.innerHTML = keys.map(name => {
-      const st = stats[name];
-      const missing = st.total - st.cached;
-      const badge = missing > 0
-        ? '<span class="muted">(' + st.cached + '/' + st.total + ' downloaded, ' + missing + ' lazy)</span>'
-        : '<span class="muted">(' + st.total + '/' + st.total + ' downloaded)</span>';
-      return '<div class="playlist-card">' +
-        '<div><strong>' + escapeHtml(name) + '</strong> ' + badge + '</div>' +
-        '<div style="display:flex; gap:4px;">' +
-          (name !== "(No Album)" && missing > 0 ? '<button type="button" class="btn btn-sm" data-album-hydrate="' + escapeHtml(name) + '">Download Missing</button>' : '') +
-          (name !== "(No Album)" ? '<button type="button" class="btn btn-sm" data-album="' + escapeHtml(name) + '">Select</button>' : '') +
-        '</div>' +
-      '</div>';
-    }).join("");
-  }
-
-  document.getElementById("albums-search-input").addEventListener("input", renderAlbums);
-  document.getElementById("albums-only-incomplete").addEventListener("change", renderAlbums);
-  document.getElementById("hydrate-full-albums-btn").addEventListener("click", async () => {
-    await startHydrate({ min_tracks: 5 });
-  });
-
-  document.getElementById("albums-list").addEventListener("click", async (e) => {
-    const hydrateBtn = e.target.closest("button[data-album-hydrate]");
-    if (hydrateBtn) {
-      await startHydrate({ album: hydrateBtn.dataset.albumHydrate });
-      return;
-    }
-    const btn = e.target.closest("button[data-album]");
-    if (!btn) return;
-    document.getElementById("rename-old-album").value = btn.dataset.album;
-    const stripAlbum = document.getElementById("strip-prefix-album");
-    if (stripAlbum) stripAlbum.value = btn.dataset.album;
-    const coverAlbum = document.getElementById("album-cover-name");
-    if (coverAlbum) coverAlbum.value = btn.dataset.album;
-  });
-
-  // Discover & Import New Album (Deezer / iTunes)
-  let discoveredAlbumPreview = null;
-
-  document.getElementById("form-discover-album").addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const q = document.getElementById("discover-album-query").value.trim();
-    const btn = document.getElementById("discover-album-btn");
-    const resultsEl = document.getElementById("discover-album-results");
-    const previewEl = document.getElementById("discover-album-preview");
-    if (!q) return;
-    btn.disabled = true;
-    resultsEl.innerHTML = "Searching Deezer &amp; iTunes...";
-    previewEl.classList.add("hidden");
-    try {
-      const res = await api("/api/albums/discover?q=" + encodeURIComponent(q));
-      const list = res.albums || [];
-      if (list.length === 0) {
-        resultsEl.innerHTML = '<div class="muted">No albums found.</div>';
-        return;
-      }
-      resultsEl.innerHTML = list.map(a =>
-        '<div class="playlist-card" style="gap:8px;">' +
-          '<div style="display:flex; align-items:center; gap:8px; min-width:0;">' +
-            (a.cover_url ? '<img src="' + escapeHtml(a.cover_url) + '" style="width:36px;height:36px;object-fit:cover;border:1px solid var(--border);">' : '') +
-            '<div style="min-width:0;">' +
-              '<strong>' + escapeHtml(a.title) + '</strong> <span class="badge">' + escapeHtml(a.provider.toUpperCase()) + '</span><br>' +
-              '<span class="muted">' + escapeHtml(a.artist) + (a.year ? ' · ' + a.year : '') + (a.track_count ? ' · ' + a.track_count + ' tracks' : '') + '</span>' +
-            '</div>' +
-          '</div>' +
-          '<button type="button" class="btn btn-sm" data-discover-provider="' + escapeHtml(a.provider) + '" data-discover-id="' + escapeHtml(a.external_id) + '">Preview</button>' +
-        '</div>'
-      ).join("");
-    } catch (err) {
-      resultsEl.innerHTML = '<div class="muted">' + escapeHtml(err.message) + '</div>';
-    } finally {
-      btn.disabled = false;
-    }
-  });
-
-  document.getElementById("discover-album-results").addEventListener("click", async (e) => {
-    const btn = e.target.closest("button[data-discover-id]");
-    if (!btn) return;
-    const previewEl = document.getElementById("discover-album-preview");
-    previewEl.classList.remove("hidden");
-    previewEl.innerHTML = "Loading tracklist...";
-    try {
-      const det = await api("/api/albums/discover/" + encodeURIComponent(btn.dataset.discoverProvider) + "/" + encodeURIComponent(btn.dataset.discoverId));
-      discoveredAlbumPreview = det;
-      const rows = (det.tracks || []).map(tr =>
-        '<tr><td>' + tr.track_number + '</td><td>' + escapeHtml(tr.title) + '</td><td>' + escapeHtml(tr.artist) + '</td><td>' + formatDuration(tr.duration_sec) + '</td></tr>'
-      ).join("");
-      previewEl.innerHTML =
-        '<div style="display:flex; gap:10px; align-items:center; margin-bottom:8px;">' +
-          (det.cover_url ? '<img src="' + escapeHtml(det.cover_url) + '" style="width:56px;height:56px;object-fit:cover;border:1px solid var(--border);">' : '') +
-          '<div><strong>' + escapeHtml(det.title) + '</strong> — ' + escapeHtml(det.artist) + '<br>' +
-          '<span class="muted">' + (det.year || '') + (det.genre ? ' · ' + escapeHtml(det.genre) : '') + ' · ' + (det.tracks || []).length + ' tracks</span></div>' +
-        '</div>' +
-        '<div style="display:flex; gap:6px; margin-bottom:8px;">' +
-          '<button type="button" id="btn-import-catalog-dl" class="btn">Import &amp; Download Album</button>' +
-          '<button type="button" id="btn-import-catalog-lazy" class="btn">Import Lazy (0 MB)</button>' +
-        '</div>' +
-        '<div style="max-height:220px; overflow:auto;"><table><thead><tr><th>#</th><th>Title</th><th>Artist</th><th>Time</th></tr></thead><tbody>' + rows + '</tbody></table></div>';
-    } catch (err) {
-      previewEl.innerHTML = '<div class="muted">' + escapeHtml(err.message) + '</div>';
-    }
-  });
-
-  document.getElementById("discover-album-preview").addEventListener("click", async (e) => {
-    const dlBtn = e.target.closest("#btn-import-catalog-dl");
-    const lazyBtn = e.target.closest("#btn-import-catalog-lazy");
-    if ((!dlBtn && !lazyBtn) || !discoveredAlbumPreview) return;
-    const download = !!dlBtn;
-    const btn = dlBtn || lazyBtn;
-    btn.disabled = true;
-    try {
-      const res = await api("/api/albums/import-catalog", {
-        method: "POST",
-        headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({
-          album: discoveredAlbumPreview.title,
-          artist: discoveredAlbumPreview.artist,
-          year: discoveredAlbumPreview.year || 0,
-          genre: discoveredAlbumPreview.genre || "",
-          cover_url: discoveredAlbumPreview.cover_url || "",
-          download: download,
-          tracks: discoveredAlbumPreview.tracks || []
-        })
-      });
-      showToast("Imported " + (res.imported || 0) + " tracks into " + discoveredAlbumPreview.title, "ok");
-      await loadTracks();
-      if (res.hydration_started) {
-        await checkHydrateStatus();
-      }
-    } catch (err) {
-      showToast(err.message, "error");
-    } finally {
-      btn.disabled = false;
-    }
-  });
-
-  // Import Full Album from YouTube Video (Timestamps / Chapters)
-  let ytAlbumInfo = null;
-
-  document.getElementById("form-inspect-yt-album").addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const urlVal = document.getElementById("yt-album-url").value.trim();
-    const btn = document.getElementById("yt-inspect-btn");
-    const previewEl = document.getElementById("yt-album-preview");
-    if (!urlVal) return;
-    btn.disabled = true;
-    previewEl.innerHTML = "Inspecting YouTube video chapters via yt-dlp...";
-    try {
-      const info = await api("/api/albums/inspect-youtube", {
-        method: "POST",
-        headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({ url: urlVal })
-      });
-      ytAlbumInfo = info;
-      const chs = info.chapters || [];
-      if (chs.length === 0) {
-        previewEl.innerHTML = '<div class="muted">No chapters or timestamps found in this video.</div>';
-        return;
-      }
-      const rows = chs.map(ch =>
-        '<tr><td>' + ch.track_number + '</td><td><input type="text" data-yt-ch-title="' + (ch.track_number - 1) + '" value="' + escapeHtml(ch.title) + '"></td><td>' + formatDuration(ch.duration_sec) + '</td></tr>'
-      ).join("");
-      previewEl.innerHTML =
-        '<div class="grid-2" style="gap:8px; margin-bottom:8px;">' +
-          '<label class="field"><span>Album</span><input id="yt-imp-album" type="text" value="' + escapeHtml(info.title) + '"></label>' +
-          '<label class="field"><span>Artist</span><input id="yt-imp-artist" type="text" value="' + escapeHtml(info.uploader) + '"></label>' +
-          '<label class="field"><span>Year</span><input id="yt-imp-year" type="number" placeholder="2024"></label>' +
-          '<label class="field"><span>Genre</span><input id="yt-imp-genre" type="text" placeholder="Optional"></label>' +
-        '</div>' +
-        '<button type="button" id="btn-yt-split-import" class="btn" style="margin-bottom:8px;">Download &amp; Split ' + chs.length + ' Tracks</button>' +
-        '<div style="max-height:220px; overflow:auto;"><table><thead><tr><th>#</th><th>Track Title</th><th>Time</th></tr></thead><tbody>' + rows + '</tbody></table></div>';
-    } catch (err) {
-      previewEl.innerHTML = '<div class="muted">' + escapeHtml(err.message) + '</div>';
-    } finally {
-      btn.disabled = false;
-    }
-  });
-
-  document.getElementById("yt-album-preview").addEventListener("click", async (e) => {
-    const btn = e.target.closest("#btn-yt-split-import");
-    if (!btn || !ytAlbumInfo) return;
-    const albumVal = document.getElementById("yt-imp-album").value.trim();
-    const artistVal = document.getElementById("yt-imp-artist").value.trim();
-    const yearVal = parseInt(document.getElementById("yt-imp-year").value, 10) || 0;
-    const genreVal = document.getElementById("yt-imp-genre").value.trim();
-    const tracks = (ytAlbumInfo.chapters || []).map((ch, idx) => {
-      const inp = document.querySelector('input[data-yt-ch-title="' + idx + '"]');
-      return Object.assign({}, ch, { title: inp ? inp.value.trim() : ch.title });
-    });
-    btn.disabled = true;
-    const prev = btn.textContent;
-    btn.textContent = "Downloading & Splitting...";
-    try {
-      const res = await api("/api/albums/import-youtube", {
-        method: "POST",
-        headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({
-          url: ytAlbumInfo.url,
-          album: albumVal,
-          artist: artistVal,
-          year: yearVal,
-          genre: genreVal,
-          cover_url: ytAlbumInfo.thumbnail_url || "",
-          tracks: tracks
-        })
-      });
-      showToast("Split & imported " + (res.imported || 0) + " tracks into " + albumVal, "ok");
-      await loadTracks();
-    } catch (err) {
-      showToast(err.message, "error");
-    } finally {
-      btn.disabled = false;
-      btn.textContent = prev;
-    }
-  });
-
-  document.getElementById("form-strip-prefix").addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const fd = new FormData(e.target);
-    try {
-      const res = await api("/api/albums/strip-prefix", {
-        method: "POST",
-        headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({
-          album: fd.get("album"),
-          prefix: fd.get("prefix")
-        })
-      });
-      showToast("Stripped prefix from " + (res.updated || 0) + " tracks", "ok");
-      await loadTracks();
-    } catch (err) {
-      showToast(err.message, "error");
-    }
+  document.getElementById("album-tools-close-btn").addEventListener("click", () => {
+    document.getElementById("album-tools-modal").classList.add("hidden");
   });
 
   document.getElementById("form-rename-album").addEventListener("submit", async (e) => {
@@ -1550,9 +1915,238 @@
         })
       });
       showToast("Updated " + (res.updated || 0) + " tracks", "ok");
+      document.getElementById("album-tools-modal").classList.add("hidden");
+      if (document.getElementById("album-filter").value === fd.get("old_album")) {
+        document.getElementById("album-filter").value = fd.get("new_album");
+      }
       await loadTracks();
+    } catch (err) { showToast(err.message, "error"); }
+  });
+
+  document.getElementById("form-strip-prefix").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    try {
+      const res = await api("/api/albums/strip-prefix", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({
+          album: fd.get("album"),
+          prefix: fd.get("prefix")
+        })
+      });
+      showToast("Stripped prefix from " + (res.updated || 0) + " tracks", "ok");
+      document.getElementById("album-tools-modal").classList.add("hidden");
+      await loadTracks();
+    } catch (err) { showToast(err.message, "error"); }
+  });
+
+  // Albums Grid & Starred Albums
+  let pendingAlbumCoverTarget = "";
+  const quickAlbumCoverInput = document.getElementById("quick-album-cover-input");
+
+  async function uploadAlbumCover(albumName, file) {
+    const fd = new FormData();
+    fd.append("album", albumName);
+    fd.append("file", file);
+    const res = await api("/api/albums/cover", {method: "POST", body: fd});
+    showToast("Cover applied to " + (res.updated || 0) + " tracks", "ok");
+    await loadTracks();
+  }
+
+  quickAlbumCoverInput.addEventListener("change", async () => {
+    const file = quickAlbumCoverInput.files && quickAlbumCoverInput.files[0];
+    const albumName = pendingAlbumCoverTarget;
+    quickAlbumCoverInput.value = "";
+    pendingAlbumCoverTarget = "";
+    if (!file || !albumName) return;
+    try { await uploadAlbumCover(albumName, file); }
+    catch (err) { showToast(err.message, "error"); }
+  });
+
+  document.getElementById("form-album-cover").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const albumName = document.getElementById("album-cover-name").value.trim();
+    const file = document.getElementById("album-cover-file").files[0];
+    if (!albumName || !file) return;
+    try {
+      await uploadAlbumCover(albumName, file);
+      e.target.reset();
+      document.getElementById("album-tools-modal").classList.add("hidden");
+    } catch (err) { showToast(err.message, "error"); }
+  });
+
+  function renderAlbumTiles() {
+    const grid = document.getElementById("albums-grid");
+    if (!grid) return;
+    const src = allTracksCache.length > 0 ? allTracksCache : tracksCache;
+    if (src.length === 0) {
+      grid.innerHTML = '<div class="muted">No albums found.</div>';
+      return;
+    }
+
+    const starredNames = new Set(starredAlbumsCache.map(a => (a.album || "").toLowerCase()));
+    const groups = new Map();
+    src.forEach(t => {
+      const rawAlbum = (t.album || "").trim();
+      const key = rawAlbum || "__NO_ALBUM__";
+      if (!groups.has(key)) {
+        groups.set(key, {
+          key: key,
+          name: rawAlbum || "Singles / (No Album)",
+          rawAlbum: rawAlbum,
+          tracks: [],
+          artists: new Set(),
+          formats: new Set(),
+          cached: 0,
+          totalBytes: 0,
+          coverTrack: t
+        });
+      }
+      const g = groups.get(key);
+      g.tracks.push(t);
+      if (t.artist) g.artists.add(t.artist);
+      if (t.file_ext) g.formats.add(t.file_ext.toUpperCase());
+      if (!isLazyTrack(t)) g.cached += 1;
+      g.totalBytes += (t.file_size_bytes || 0);
+    });
+
+    const q = (document.getElementById("search-input").value || "").trim().toLowerCase();
+    let list = Array.from(groups.values()).filter(g => {
+      if (albumFilterMode === "incomplete") {
+        if (!g.rawAlbum || g.tracks.length < 5 || g.cached >= g.tracks.length) return false;
+      }
+      if (q) {
+        const artistMatch = Array.from(g.artists).some(a => a.toLowerCase().includes(q));
+        if (!g.name.toLowerCase().includes(q) && !artistMatch) return false;
+      }
+      return true;
+    }).sort((a, b) => {
+      if (a.key === "__NO_ALBUM__") return 1;
+      if (b.key === "__NO_ALBUM__") return -1;
+      return a.name.localeCompare(b.name);
+    });
+
+    if (list.length === 0) {
+      grid.innerHTML = '<div class="muted">No matching albums.</div>';
+      return;
+    }
+
+    grid.innerHTML = list.map(g => {
+      const artistsArr = Array.from(g.artists);
+      const artistLabel = artistsArr.length === 1 ? artistsArr[0] : (artistsArr.length > 1 ? "Various Artists" : "Unknown Artist");
+      const coverSrc = "/api/tracks/" + encodeURIComponent(g.coverTrack.id) + "/cover?t=" + encodeURIComponent(g.coverTrack.updated_at || "");
+      const missing = g.tracks.length - g.cached;
+      const isStarred = g.rawAlbum && starredNames.has(g.rawAlbum.toLowerCase());
+      const leftBadge = isStarred ? '<span class="badge badge-lazy">★</span>' : '<span></span>';
+      const rightBadge = missing > 0 ? '<span class="badge badge-lazy">' + missing + ' lazy</span>' : '';
+      return '<div class="album-tile" data-album-open="' + escapeHtml(g.rawAlbum) + '" title="Open album tracks">' +
+        '<div class="album-tile-cover">' +
+          '<img src="' + coverSrc + '" onerror="this.style.display=\'none\'; this.parentNode.textContent=\'♪\';">' +
+          '<div class="tile-badges">' + leftBadge + rightBadge + '</div>' +
+        '</div>' +
+        '<div class="album-tile-meta">' +
+          '<div class="album-tile-title">' + escapeHtml(g.name) + '</div>' +
+          '<div class="album-tile-artist">' + escapeHtml(artistLabel) + '</div>' +
+          '<div class="album-tile-sub">' + g.tracks.length + ' tracks · ' + formatBytes(g.totalBytes) + '</div>' +
+          (g.rawAlbum ? '<div class="album-tile-actions">' +
+            '<button type="button" class="btn btn-sm" data-album-cover="' + escapeHtml(g.rawAlbum) + '">Cover</button>' +
+            (missing > 0 ? '<button type="button" class="btn btn-sm" data-album-hydrate="' + escapeHtml(g.rawAlbum) + '">Download</button>' : '') +
+          '</div>' : '') +
+        '</div>' +
+      '</div>';
+    }).join("");
+  }
+
+  document.getElementById("albums-grid").addEventListener("click", (e) => {
+    const coverBtn = e.target.closest("button[data-album-cover]");
+    if (coverBtn) {
+      e.stopPropagation();
+      pendingAlbumCoverTarget = coverBtn.dataset.albumCover || "";
+      quickAlbumCoverInput.value = "";
+      quickAlbumCoverInput.click();
+      return;
+    }
+    const hydrateBtn = e.target.closest("button[data-album-hydrate]");
+    if (hydrateBtn) {
+      e.stopPropagation();
+      startHydrate({ album: hydrateBtn.dataset.albumHydrate });
+      return;
+    }
+    const tile = e.target.closest(".album-tile");
+    if (!tile) return;
+    const albumName = tile.dataset.albumOpen || "";
+    const sel = document.getElementById("album-filter");
+    if (sel) sel.value = albumName;
+    openedFromAlbumGrid = true;
+    setLibraryView("tracks");
+    loadTracks();
+  });
+
+  document.getElementById("hydrate-full-albums-btn").addEventListener("click", () => startHydrate({ min_tracks: 5 }));
+  document.getElementById("hydrate-all-btn").addEventListener("click", () => startHydrate(""));
+
+  async function loadStarredAlbums() {
+    const listEl = document.getElementById("starred-albums-list");
+    const countEl = document.getElementById("starred-albums-count");
+    try {
+      const data = await api("/api/albums/starred");
+      starredAlbumsCache = data.albums || [];
+      updateTelemetry();
+      if (countEl) countEl.textContent = starredAlbumsCache.length + " starred albums";
+      if (!listEl) return;
+      if (starredAlbumsCache.length === 0) {
+        listEl.innerHTML = '<div class="muted">No starred albums yet.</div>';
+        return;
+      }
+      listEl.innerHTML = starredAlbumsCache.map(a => {
+        const coverHtml = a.cover_track_id
+          ? '<img src="/api/tracks/' + encodeURIComponent(a.cover_track_id) + '/cover" onerror="this.style.display=\'none\'; this.parentNode.textContent=\'♪\';">'
+          : '♪';
+        return '<div class="card-row">' +
+          '<div class="card-row-left">' +
+            '<div class="thumb-44">' + coverHtml + '</div>' +
+            '<div style="min-width:0;">' +
+              '<div><strong>' + escapeHtml(a.album) + '</strong> <span class="muted">(' + (a.track_count || 0) + ' tracks)</span></div>' +
+              '<div class="muted">' + escapeHtml(a.artist || "Unknown Artist") + ' · <span class="track-id-sub">' + escapeHtml(a.album_id) + '</span></div>' +
+            '</div>' +
+          '</div>' +
+          '<div class="actions">' +
+            (a.album && knownAlbums.has(a.album) ? '<button type="button" class="btn btn-sm" data-open-starred-album="' + escapeHtml(a.album) + '">Open</button>' : '') +
+            '<button type="button" class="btn btn-sm btn-danger" data-unstar-album="' + escapeHtml(a.album_id) + '">Unstar</button>' +
+          '</div>' +
+        '</div>';
+      }).join("");
+      if (libraryViewMode === "albums" && albumFilterMode !== "starred") renderAlbumTiles();
+    } catch (err) {
+      if (listEl) listEl.innerHTML = '<div class="muted">' + escapeHtml(err.message) + '</div>';
+    }
+  }
+
+  document.getElementById("refresh-starred-albums-btn").addEventListener("click", loadStarredAlbums);
+  document.getElementById("starred-albums-list").addEventListener("click", async (e) => {
+    const openBtn = e.target.closest("button[data-open-starred-album]");
+    if (openBtn) {
+      document.getElementById("album-filter").value = openBtn.dataset.openStarredAlbum;
+      openedFromAlbumGrid = true;
+      setLibraryView("tracks");
+      loadTracks();
+      return;
+    }
+    const btn = e.target.closest("button[data-unstar-album]");
+    if (!btn) return;
+    btn.disabled = true;
+    try {
+      await api("/api/albums/star", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({ album_id: btn.dataset.unstarAlbum, starred: false })
+      });
+      showToast("Album removed from starred", "ok");
+      await loadStarredAlbums();
     } catch (err) {
       showToast(err.message, "error");
+      btn.disabled = false;
     }
   });
 
@@ -1568,9 +2162,7 @@
     const prev = sel.value;
     sel.innerHTML = '<option value="">+ Playlist...</option>' +
       playlistsCache.map(pl => '<option value="' + escapeHtml(pl.id) + '">' + escapeHtml(pl.name) + '</option>').join("");
-    if (prev && playlistsCache.some(pl => pl.id === prev)) {
-      sel.value = prev;
-    }
+    if (prev && playlistsCache.some(pl => pl.id === prev)) sel.value = prev;
   }
 
   async function loadPlaylists() {
@@ -1580,6 +2172,7 @@
       renderQuickPlaylistSelect();
       renderPlaylists();
       renderActivePlaylistEditor();
+      updateTelemetry();
     } catch (err) {
       showToast("Failed to load playlists: " + err.message, "error");
     }
@@ -1595,19 +2188,13 @@
       const isActive = pl.id === activePlaylistId;
       const coverSrc = "/api/playlists/" + encodeURIComponent(pl.id) + "/cover?t=" + encodeURIComponent(pl.updated_at || "");
       const count = pl.track_ids ? pl.track_ids.length : 0;
-      return '<div class="playlist-card' + (isActive ? " active" : "") + '">' +
-        '<div class="playlist-card-left">' +
-          '<div class="playlist-cover-thumb"><img src="' + coverSrc + '" onerror="this.style.display=\'none\'; this.parentNode.textContent=\'♪\';"></div>' +
+      return '<div class="card-row clickable' + (isActive ? " active" : "") + '" data-pl-select="' + escapeHtml(pl.id) + '">' +
+        '<div class="card-row-left">' +
+          '<div class="thumb-44"><img src="' + coverSrc + '" onerror="this.style.display=\'none\'; this.parentNode.textContent=\'♪\';"></div>' +
           '<div style="min-width:0;">' +
-            '<div><strong>' + escapeHtml(pl.name) + '</strong> <span class="muted">(' + count + ' tracks)</span></div>' +
-            (pl.comment ? '<div class="muted">' + escapeHtml(pl.comment) + '</div>' : '') +
+            '<div style="font-weight:bold; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">' + escapeHtml(pl.name) + '</div>' +
+            '<div class="muted mono">' + count + ' tracks</div>' +
           '</div>' +
-        '</div>' +
-        '<div class="actions">' +
-          '<button type="button" class="btn btn-sm" data-pl-open="' + escapeHtml(pl.id) + '">Open</button>' +
-          '<button type="button" class="btn btn-sm" data-pl-cover="' + escapeHtml(pl.id) + '">Set Cover</button>' +
-          '<button type="button" class="btn btn-sm" data-pl-hydrate="' + escapeHtml(pl.id) + '">Download Missing</button>' +
-          '<button type="button" class="btn btn-sm btn-danger" data-pl-del="' + escapeHtml(pl.id) + '">Delete</button>' +
         '</div>' +
       '</div>';
     }).join("");
@@ -1629,8 +2216,7 @@
     document.getElementById("pl-name").value = pl.name || "";
     document.getElementById("pl-comment").value = pl.comment || "";
     const coverEl = document.getElementById("pl-editor-cover");
-    const coverSrc = "/api/playlists/" + encodeURIComponent(pl.id) + "/cover?t=" + encodeURIComponent(pl.updated_at || "");
-    coverEl.innerHTML = '<img src="' + coverSrc + '" onerror="this.style.display=\'none\'; this.parentNode.textContent=\'♪\';">';
+    coverEl.innerHTML = '<img src="/api/playlists/' + encodeURIComponent(pl.id) + '/cover?t=' + encodeURIComponent(pl.updated_at || "") + '" onerror="this.style.display=\'none\'; this.parentNode.textContent=\'♪\';">';
     renderPlaylistTracklist(pl);
     renderPlaylistTrackSearch(pl);
   }
@@ -1640,15 +2226,16 @@
     const ids = pl.track_ids || [];
     document.getElementById("pl-track-count").textContent = ids.length;
     if (ids.length === 0) {
-      tbody.innerHTML = '<tr><td colspan="4" class="muted">No tracks in this playlist yet. Use Quick Add Tracks below.</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="4" class="muted" style="text-align:center;padding:12px;">No tracks in this playlist yet. Use Quick Add Tracks below.</td></tr>';
       return;
     }
-    const trackMap = new Map(tracksCache.map(t => [t.id, t]));
+    const source = allTracksCache.length > 0 ? allTracksCache : tracksCache;
+    const trackMap = new Map(source.map(t => [t.id, t]));
     tbody.innerHTML = ids.map((tid, idx) => {
       const t = trackMap.get(tid);
       const titleHtml = t
         ? '<strong>' + escapeHtml(t.title) + '</strong><div class="muted">' + escapeHtml(t.artist) + (t.album ? ' · ' + escapeHtml(t.album) : '') + '</div>'
-        : '<span class="muted">' + escapeHtml(tid) + '</span>';
+        : '<span class="muted mono">' + escapeHtml(tid) + '</span>';
       return '<tr draggable="true" data-pl-idx="' + idx + '">' +
         '<td class="drag-handle" title="Drag to reorder">⋮⋮</td>' +
         '<td class="lcd-cell">' + (idx + 1) + '</td>' +
@@ -1664,13 +2251,11 @@
 
   function renderPlaylistTrackSearch(pl) {
     const box = document.getElementById("pl-track-search-results");
-    if (!pl) {
-      box.innerHTML = "";
-      return;
-    }
+    if (!pl) { box.innerHTML = ""; return; }
     const q = (document.getElementById("pl-track-search").value || "").trim().toLowerCase();
     const inPl = new Set(pl.track_ids || []);
-    const matches = tracksCache.filter(t => {
+    const source = allTracksCache.length > 0 ? allTracksCache : tracksCache;
+    const matches = source.filter(t => {
       if (!q) return true;
       return (t.title || "").toLowerCase().includes(q) ||
         (t.artist || "").toLowerCase().includes(q) ||
@@ -1682,12 +2267,11 @@
       return;
     }
     box.innerHTML = matches.map(t => {
-      const addedTag = inPl.has(t.id) ? ' <span class="badge">in playlist</span>' : '';
+      const addedTag = inPl.has(t.id) ? ' <span class="badge badge-accent">in playlist</span>' : '';
       return '<div class="pl-search-item">' +
         '<div style="min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">' +
           '<strong>' + escapeHtml(t.artist) + '</strong> — ' + escapeHtml(t.title) +
-          (t.album ? ' <span class="muted">(' + escapeHtml(t.album) + ')</span>' : '') +
-          addedTag +
+          (t.album ? ' <span class="muted">(' + escapeHtml(t.album) + ')</span>' : '') + addedTag +
         '</div>' +
         '<button type="button" class="btn btn-sm" data-pl-add-track="' + escapeHtml(t.id) + '">+ Add</button>' +
       '</div>';
@@ -1712,9 +2296,7 @@
   }
 
   function clearPlDragClasses() {
-    document.querySelectorAll("#pl-tracks-tbody tr").forEach(tr => {
-      tr.classList.remove("dragging", "drag-over-top", "drag-over-bottom");
-    });
+    document.querySelectorAll("#pl-tracks-tbody tr").forEach(tr => tr.classList.remove("dragging", "drag-over-top", "drag-over-bottom"));
   }
 
   const plTracksTbody = document.getElementById("pl-tracks-tbody");
@@ -1723,56 +2305,34 @@
     if (!row) return;
     draggedPlTrackIdx = parseInt(row.dataset.plIdx, 10);
     row.classList.add("dragging");
-    if (e.dataTransfer) {
-      e.dataTransfer.effectAllowed = "move";
-      e.dataTransfer.setData("text/plain", String(draggedPlTrackIdx));
-    }
+    if (e.dataTransfer) { e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", String(draggedPlTrackIdx)); }
   });
-
   plTracksTbody.addEventListener("dragover", (e) => {
     e.preventDefault();
-    if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
     const targetRow = e.target.closest("tr[data-pl-idx]");
-    document.querySelectorAll("#pl-tracks-tbody tr").forEach(tr => {
-      tr.classList.remove("drag-over-top", "drag-over-bottom");
-    });
-    if (!targetRow) return;
-    const targetIdx = parseInt(targetRow.dataset.plIdx, 10);
-    if (targetIdx === draggedPlTrackIdx) return;
+    document.querySelectorAll("#pl-tracks-tbody tr").forEach(tr => tr.classList.remove("drag-over-top", "drag-over-bottom"));
+    if (!targetRow || parseInt(targetRow.dataset.plIdx, 10) === draggedPlTrackIdx) return;
     const rect = targetRow.getBoundingClientRect();
-    const isTopHalf = (e.clientY - rect.top) < (rect.height / 2);
-    targetRow.classList.add(isTopHalf ? "drag-over-top" : "drag-over-bottom");
+    targetRow.classList.add((e.clientY - rect.top) < (rect.height / 2) ? "drag-over-top" : "drag-over-bottom");
   });
-
   plTracksTbody.addEventListener("dragleave", (e) => {
     const row = e.target.closest("tr[data-pl-idx]");
     if (row) row.classList.remove("drag-over-top", "drag-over-bottom");
   });
-
-  plTracksTbody.addEventListener("dragend", () => {
-    draggedPlTrackIdx = null;
-    clearPlDragClasses();
-  });
-
+  plTracksTbody.addEventListener("dragend", () => { draggedPlTrackIdx = null; clearPlDragClasses(); });
   plTracksTbody.addEventListener("drop", async (e) => {
     e.preventDefault();
     const targetRow = e.target.closest("tr[data-pl-idx]");
-    const fromIdx = draggedPlTrackIdx !== null
-      ? draggedPlTrackIdx
-      : parseInt(e.dataTransfer && e.dataTransfer.getData("text/plain"), 10);
+    const fromIdx = draggedPlTrackIdx !== null ? draggedPlTrackIdx : parseInt(e.dataTransfer && e.dataTransfer.getData("text/plain"), 10);
     const isTopHalf = targetRow ? targetRow.classList.contains("drag-over-top") : false;
     clearPlDragClasses();
     draggedPlTrackIdx = null;
-
     if (!targetRow || Number.isNaN(fromIdx)) return;
     const toIdx = parseInt(targetRow.dataset.plIdx, 10);
     if (Number.isNaN(toIdx) || fromIdx === toIdx) return;
-
     const pl = playlistsCache.find(p => p.id === activePlaylistId);
     if (!pl || !Array.isArray(pl.track_ids)) return;
     const ids = pl.track_ids.slice();
-    if (fromIdx < 0 || fromIdx >= ids.length || toIdx < 0 || toIdx >= ids.length) return;
-
     const [moved] = ids.splice(fromIdx, 1);
     let insertIdx = fromIdx < toIdx ? toIdx - 1 : toIdx;
     if (!isTopHalf) insertIdx += 1;
@@ -1784,11 +2344,9 @@
     const btn = e.target.closest("button[data-pl-action]");
     if (!btn) return;
     const row = btn.closest("tr[data-pl-idx]");
-    if (!row) return;
-    const idx = parseInt(row.dataset.plIdx, 10);
+    const idx = row ? parseInt(row.dataset.plIdx, 10) : NaN;
     const pl = playlistsCache.find(p => p.id === activePlaylistId);
     if (!pl || !Array.isArray(pl.track_ids) || Number.isNaN(idx)) return;
-
     const action = btn.dataset.plAction;
     const ids = pl.track_ids.slice();
     if (action === "up" || action === "down") {
@@ -1803,43 +2361,29 @@
         await api("/api/playlists", {
           method: "POST",
           headers: {"Content-Type": "application/json"},
-          body: JSON.stringify({
-            id: pl.id,
-            name: pl.name,
-            comment: pl.comment || "",
-            track_ids: ids
-          })
+          body: JSON.stringify({ id: pl.id, name: pl.name, comment: pl.comment || "", track_ids: ids })
         });
         showToast("Track removed from playlist", "ok");
         await loadPlaylists();
-      } catch (err) {
-        showToast(err.message, "error");
-      }
+      } catch (err) { showToast(err.message, "error"); }
     }
   });
 
   document.getElementById("pl-track-search").addEventListener("input", () => {
-    const pl = playlistsCache.find(p => p.id === activePlaylistId);
-    renderPlaylistTrackSearch(pl);
+    renderPlaylistTrackSearch(playlistsCache.find(p => p.id === activePlaylistId));
   });
-
   document.getElementById("pl-track-search-results").addEventListener("click", async (e) => {
     const btn = e.target.closest("button[data-pl-add-track]");
-    if (!btn) return;
-    const pl = playlistsCache.find(p => p.id === activePlaylistId);
-    if (!pl) return;
-    const trackId = btn.dataset.plAddTrack;
+    if (!btn || !activePlaylistId) return;
     try {
-      await api("/api/playlists/" + encodeURIComponent(pl.id) + "/tracks", {
+      await api("/api/playlists/" + encodeURIComponent(activePlaylistId) + "/tracks", {
         method: "POST",
         headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({track_ids: [trackId]})
+        body: JSON.stringify({track_ids: [btn.dataset.plAddTrack]})
       });
       showToast("Track added to playlist", "ok");
       await loadPlaylists();
-    } catch (err) {
-      showToast(err.message, "error");
-    }
+    } catch (err) { showToast(err.message, "error"); }
   });
 
   function triggerPlaylistCoverUpload(plId) {
@@ -1847,7 +2391,6 @@
     quickPlaylistCoverInput.value = "";
     quickPlaylistCoverInput.click();
   }
-
   quickPlaylistCoverInput.addEventListener("change", async () => {
     const file = quickPlaylistCoverInput.files && quickPlaylistCoverInput.files[0];
     const plId = pendingPlaylistCoverId;
@@ -1860,45 +2403,27 @@
       await api("/api/playlists/" + encodeURIComponent(plId) + "/cover", {method: "POST", body: fd});
       showToast("Playlist cover updated", "ok");
       await loadPlaylists();
-    } catch (err) {
-      showToast("Failed to upload cover: " + err.message, "error");
-    }
+    } catch (err) { showToast("Failed to upload cover: " + err.message, "error"); }
+  });
+  document.getElementById("pl-editor-cover-btn").addEventListener("click", () => { if (activePlaylistId) triggerPlaylistCoverUpload(activePlaylistId); });
+  document.getElementById("pl-editor-cover").addEventListener("click", () => { if (activePlaylistId) triggerPlaylistCoverUpload(activePlaylistId); });
+  document.getElementById("pl-editor-hydrate-btn").addEventListener("click", () => { if (activePlaylistId) startHydrate(activePlaylistId); });
+  document.getElementById("pl-editor-delete-btn").addEventListener("click", async () => {
+    if (!activePlaylistId) return;
+    const pl = playlistsCache.find(p => p.id === activePlaylistId);
+    if (!confirm('Delete playlist "' + (pl ? pl.name : activePlaylistId) + '"?')) return;
+    try {
+      await api("/api/playlists/" + encodeURIComponent(activePlaylistId), {method: "DELETE"});
+      activePlaylistId = "";
+      showToast("Playlist deleted", "ok");
+      await loadPlaylists();
+    } catch (err) { showToast(err.message, "error"); }
   });
 
-  document.getElementById("pl-editor-cover-btn").addEventListener("click", () => {
-    if (activePlaylistId) triggerPlaylistCoverUpload(activePlaylistId);
-  });
-
-  document.getElementById("playlists-list").addEventListener("click", async (e) => {
-    const openBtn = e.target.closest("button[data-pl-open]");
-    const coverBtn = e.target.closest("button[data-pl-cover]");
-    const hydrateBtn = e.target.closest("button[data-pl-hydrate]");
-    const delBtn = e.target.closest("button[data-pl-del]");
-    if (openBtn) {
-      activePlaylistId = openBtn.dataset.plOpen;
-      renderPlaylists();
-      renderActivePlaylistEditor();
-    } else if (coverBtn) {
-      triggerPlaylistCoverUpload(coverBtn.dataset.plCover);
-    } else if (hydrateBtn) {
-      await startHydrate(hydrateBtn.dataset.plHydrate);
-    } else if (delBtn) {
-      const id = delBtn.dataset.plDel;
-      const pl = playlistsCache.find(p => p.id === id);
-      if (!confirm('Delete playlist "' + (pl ? pl.name : id) + '"?')) return;
-      try {
-        await api("/api/playlists/" + encodeURIComponent(id), {method: "DELETE"});
-        if (activePlaylistId === id) activePlaylistId = "";
-        showToast("Playlist deleted", "ok");
-        await loadPlaylists();
-      } catch (err) {
-        showToast(err.message, "error");
-      }
-    }
-  });
-
-  document.getElementById("pl-close-btn").addEventListener("click", () => {
-    activePlaylistId = "";
+  document.getElementById("playlists-list").addEventListener("click", (e) => {
+    const row = e.target.closest(".card-row[data-pl-select]");
+    if (!row) return;
+    activePlaylistId = row.dataset.plSelect;
     renderPlaylists();
     renderActivePlaylistEditor();
   });
@@ -1914,13 +2439,11 @@
         headers: {"Content-Type": "application/json"},
         body: JSON.stringify({name, comment, track_ids: []})
       });
-      document.getElementById("form-create-playlist").reset();
+      e.target.reset();
       if (created && created.id) activePlaylistId = created.id;
       showToast("Playlist created", "ok");
       await loadPlaylists();
-    } catch (err) {
-      showToast(err.message, "error");
-    }
+    } catch (err) { showToast(err.message, "error"); }
   });
 
   document.getElementById("form-playlist").addEventListener("submit", async (e) => {
@@ -1940,142 +2463,348 @@
       });
       showToast("Playlist metadata saved", "ok");
       await loadPlaylists();
-    } catch (err) {
-      showToast(err.message, "error");
-    }
+    } catch (err) { showToast(err.message, "error"); }
   });
 
-  function setLibraryView(mode) {
-    const isAlbums = mode === "albums";
-    document.getElementById("view-tracks-btn").classList.toggle("active", !isAlbums);
-    document.getElementById("view-albums-btn").classList.toggle("active", isAlbums);
-    document.getElementById("tracks-table-wrap").classList.toggle("hidden", isAlbums);
-    document.getElementById("albums-grid").classList.toggle("hidden", !isAlbums);
-  }
-
-  function renderAlbumTiles() {
-    const grid = document.getElementById("albums-grid");
-    if (!grid) return;
-    if (tracksCache.length === 0) {
-      grid.innerHTML = '<div class="muted">No albums found.</div>';
-      return;
-    }
-
-    const groups = new Map();
-    tracksCache.forEach(t => {
-      const rawAlbum = (t.album || "").trim();
-      const key = rawAlbum || "__NO_ALBUM__";
-      if (!groups.has(key)) {
-        groups.set(key, {
-          key: key,
-          name: rawAlbum || "Singles / (No Album)",
-          rawAlbum: rawAlbum,
-          tracks: [],
-          artists: new Set(),
-          formats: new Set(),
-          totalBytes: 0,
-          coverTrack: t
-        });
-      }
-      const g = groups.get(key);
-      g.tracks.push(t);
-      if (t.artist) g.artists.add(t.artist);
-      if (t.file_ext) g.formats.add(t.file_ext.toUpperCase());
-      g.totalBytes += (t.file_size_bytes || 0);
+  // Discover Tab Mode Switch
+  document.querySelectorAll("button[data-discover-mode]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const mode = btn.dataset.discoverMode;
+      document.querySelectorAll("button[data-discover-mode]").forEach(b => b.classList.toggle("active", b === btn));
+      document.getElementById("discover-mode-tracks").classList.toggle("hidden", mode !== "tracks");
+      document.getElementById("discover-mode-albums").classList.toggle("hidden", mode !== "albums");
+      document.getElementById("discover-search-status").textContent = "";
     });
-
-    const list = Array.from(groups.values()).sort((a, b) => {
-      if (a.key === "__NO_ALBUM__") return 1;
-      if (b.key === "__NO_ALBUM__") return -1;
-      return a.name.localeCompare(b.name);
-    });
-
-    grid.innerHTML = list.map(g => {
-      const artistsArr = Array.from(g.artists);
-      const artistLabel = artistsArr.length === 1 ? artistsArr[0] : (artistsArr.length > 1 ? "Various Artists" : "Unknown Artist");
-      const coverSrc = "/api/tracks/" + encodeURIComponent(g.coverTrack.id) + "/cover?t=" + encodeURIComponent(g.coverTrack.updated_at || "");
-      const fmtLabel = Array.from(g.formats).join("/");
-      return '<div class="album-tile" data-album-open="' + escapeHtml(g.rawAlbum) + '" title="Open album tracks">' +
-        '<div class="album-tile-cover"><img src="' + coverSrc + '" onerror="this.style.display=\'none\'; this.parentNode.textContent=\'♪\';"></div>' +
-        '<div class="album-tile-meta">' +
-          '<div class="album-tile-title">' + escapeHtml(g.name) + '</div>' +
-          '<div class="album-tile-artist">' + escapeHtml(artistLabel) + '</div>' +
-          '<div class="album-tile-sub">' + g.tracks.length + ' tracks' + (fmtLabel ? ' · ' + escapeHtml(fmtLabel) : '') + ' · ' + formatBytes(g.totalBytes) + '</div>' +
-          (g.rawAlbum ? '<div style="margin-top:6px;"><button type="button" class="btn btn-sm" data-album-cover="' + escapeHtml(g.rawAlbum) + '">Set Cover</button></div>' : '') +
-        '</div>' +
-      '</div>';
-    }).join("");
-  }
-
-  let pendingAlbumCoverTarget = "";
-  const quickAlbumCoverInput = document.getElementById("quick-album-cover-input");
-
-  async function uploadAlbumCover(albumName, file) {
-    const fd = new FormData();
-    fd.append("album", albumName);
-    fd.append("file", file);
-    const res = await api("/api/albums/cover", {method: "POST", body: fd});
-    showToast("Cover applied to " + (res.updated || 0) + " tracks", "ok");
-    await loadTracks();
-  }
-
-  quickAlbumCoverInput.addEventListener("change", async () => {
-    const file = quickAlbumCoverInput.files && quickAlbumCoverInput.files[0];
-    const albumName = pendingAlbumCoverTarget;
-    quickAlbumCoverInput.value = "";
-    pendingAlbumCoverTarget = "";
-    if (!file || !albumName) return;
-    try {
-      await uploadAlbumCover(albumName, file);
-    } catch (err) {
-      showToast(err.message, "error");
-    }
   });
 
-  document.getElementById("form-album-cover").addEventListener("submit", async (e) => {
+  // Discover: Tracks
+  let discoverExternalCache = [];
+  document.getElementById("form-discover-search").addEventListener("submit", async (e) => {
     e.preventDefault();
-    const albumName = document.getElementById("album-cover-name").value.trim();
-    const file = document.getElementById("album-cover-file").files[0];
-    if (!albumName || !file) return;
+    const q = document.getElementById("discover-search-input").value.trim();
+    if (!q) return;
+    const statusEl = document.getElementById("discover-search-status");
+    const localEl = document.getElementById("discover-local-results");
+    const extTbody = document.getElementById("discover-external-tbody");
+    statusEl.textContent = "Searching...";
     try {
-      await uploadAlbumCover(albumName, file);
-      e.target.reset();
+      const res = await api("/api/search?q=" + encodeURIComponent(q));
+      const local = res.local || [];
+      discoverExternalCache = res.external || [];
+      statusEl.textContent = local.length + " local · " + discoverExternalCache.length + " external";
+
+      localEl.innerHTML = local.length === 0
+        ? '<span class="muted">No matching tracks in local library.</span>'
+        : '<ul style="margin:0; padding-left:18px;">' + local.map(t => {
+            const badge = isLazyTrack(t)
+              ? '<span class="badge badge-lazy">LAZY · 0 B</span>'
+              : '<span class="badge">' + escapeHtml((t.file_ext || "").toUpperCase()) + '</span>';
+            return '<li><strong>' + escapeHtml(t.title) + '</strong> — ' + escapeHtml(t.artist) +
+              (t.album ? ' <span class="muted">(' + escapeHtml(t.album) + ')</span>' : '') + ' ' + badge + '</li>';
+          }).join("") + '</ul>';
+
+      extTbody.innerHTML = discoverExternalCache.length === 0
+        ? '<tr><td colspan="6" class="muted">No external candidates found.</td></tr>'
+        : discoverExternalCache.map((c, idx) =>
+            '<tr data-cand-idx="' + idx + '">' +
+              '<td><strong>' + escapeHtml(c.title) + '</strong></td>' +
+              '<td>' + escapeHtml(c.artist || "Unknown Artist") + '</td>' +
+              '<td>' + escapeHtml(c.album || "—") + '</td>' +
+              '<td class="lcd-cell">' + formatDuration(c.duration_sec) + '</td>' +
+              '<td><span class="badge">' + escapeHtml(c.provider || "external") + '</span></td>' +
+              '<td><div class="actions">' +
+                '<button type="button" class="btn btn-sm" data-discover-action="virtual">+ Library (0 MB)</button>' +
+                '<button type="button" class="btn btn-sm btn-primary" data-discover-action="download">Download</button>' +
+              '</div></td>' +
+            '</tr>'
+          ).join("");
     } catch (err) {
-      showToast(err.message, "error");
+      statusEl.textContent = "";
+      showToast("Search failed: " + err.message, "error");
     }
   });
 
-  document.getElementById("view-tracks-btn").addEventListener("click", () => {
-    setLibraryView("tracks");
+  document.getElementById("discover-external-tbody").addEventListener("click", async (e) => {
+    const btn = e.target.closest("button[data-discover-action]");
+    if (!btn) return;
+    const cand = discoverExternalCache[parseInt(btn.closest("tr").dataset.candIdx, 10)];
+    if (!cand) return;
+    const download = btn.dataset.discoverAction === "download";
+    btn.disabled = true;
+    try {
+      await api("/api/library/add-virtual", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({candidate: cand, download: download, star: false})
+      });
+      showToast(download ? "Downloaded and added to library" : "Added to library (0 MB)", "ok");
+      await loadTracks();
+    } catch (err) { showToast(err.message, "error"); }
+    finally { btn.disabled = false; }
   });
 
-  document.getElementById("view-albums-btn").addEventListener("click", () => {
-    const sel = document.getElementById("album-filter");
-    if (sel && sel.value !== "") {
-      sel.value = "";
-      loadTracks();
+  // Discover: Albums Catalog
+  let discoveredAlbumPreview = null;
+  document.getElementById("form-discover-album").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const q = document.getElementById("discover-album-query").value.trim();
+    const btn = document.getElementById("discover-album-btn");
+    const resultsEl = document.getElementById("discover-album-results");
+    const previewEl = document.getElementById("discover-album-preview");
+    if (!q) return;
+    btn.disabled = true;
+    resultsEl.innerHTML = "Searching Deezer &amp; iTunes...";
+    previewEl.innerHTML = '<div class="muted">Select an album on the left and click Preview.</div>';
+    try {
+      const res = await api("/api/albums/discover?q=" + encodeURIComponent(q));
+      const list = res.albums || [];
+      document.getElementById("discover-search-status").textContent = list.length + " albums";
+      resultsEl.innerHTML = list.length === 0
+        ? '<div class="muted">No albums found.</div>'
+        : list.map(a =>
+            '<div class="card-row">' +
+              '<div class="card-row-left">' +
+                (a.cover_url ? '<div class="thumb-44"><img src="' + escapeHtml(a.cover_url) + '"></div>' : '<div class="thumb-44">♪</div>') +
+                '<div style="min-width:0;">' +
+                  '<div><strong>' + escapeHtml(a.title) + '</strong> <span class="badge">' + escapeHtml(a.provider) + '</span></div>' +
+                  '<div class="muted">' + escapeHtml(a.artist) + (a.year ? ' · ' + a.year : '') + (a.track_count ? ' · ' + a.track_count + ' tracks' : '') + '</div>' +
+                '</div>' +
+              '</div>' +
+              '<button type="button" class="btn btn-sm" data-discover-provider="' + escapeHtml(a.provider) + '" data-discover-id="' + escapeHtml(a.external_id) + '">Preview</button>' +
+            '</div>'
+          ).join("");
+    } catch (err) {
+      resultsEl.innerHTML = '<div class="muted">' + escapeHtml(err.message) + '</div>';
+    } finally { btn.disabled = false; }
+  });
+
+  document.getElementById("discover-album-results").addEventListener("click", async (e) => {
+    const btn = e.target.closest("button[data-discover-id]");
+    if (!btn) return;
+    const previewEl = document.getElementById("discover-album-preview");
+    previewEl.innerHTML = "Loading tracklist...";
+    try {
+      const det = await api("/api/albums/discover/" + encodeURIComponent(btn.dataset.discoverProvider) + "/" + encodeURIComponent(btn.dataset.discoverId));
+      discoveredAlbumPreview = det;
+      const rows = (det.tracks || []).map(tr =>
+        '<tr><td class="lcd-cell">' + tr.track_number + '</td><td>' + escapeHtml(tr.title) + '</td><td>' + escapeHtml(tr.artist) + '</td><td class="lcd-cell">' + formatDuration(tr.duration_sec) + '</td></tr>'
+      ).join("");
+      previewEl.innerHTML =
+        '<div style="display:flex; gap:10px; align-items:center; margin-bottom:10px;">' +
+          (det.cover_url ? '<img src="' + escapeHtml(det.cover_url) + '" style="width:56px;height:56px;object-fit:cover;border:1px solid var(--border);">' : '') +
+          '<div><strong>' + escapeHtml(det.title) + '</strong> — ' + escapeHtml(det.artist) + '<br>' +
+          '<span class="muted">' + (det.year || '') + (det.genre ? ' · ' + escapeHtml(det.genre) : '') + ' · ' + (det.tracks || []).length + ' tracks</span></div>' +
+        '</div>' +
+        '<div style="display:flex; gap:6px; margin-bottom:10px; flex-wrap:wrap;">' +
+          '<button type="button" id="btn-import-catalog-dl" class="btn btn-primary">Import &amp; Download Album</button>' +
+          '<button type="button" id="btn-import-catalog-lazy" class="btn">Import Lazy (0 MB)</button>' +
+        '</div>' +
+        '<div class="table-wrap" style="max-height:280px; overflow:auto;"><table><thead><tr><th>#</th><th>Title</th><th>Artist</th><th>Time</th></tr></thead><tbody>' + rows + '</tbody></table></div>';
+    } catch (err) {
+      previewEl.innerHTML = '<div class="muted">' + escapeHtml(err.message) + '</div>';
     }
-    setLibraryView("albums");
   });
 
-  document.getElementById("albums-grid").addEventListener("click", (e) => {
-    const coverBtn = e.target.closest("button[data-album-cover]");
-    if (coverBtn) {
-      e.stopPropagation();
-      pendingAlbumCoverTarget = coverBtn.dataset.albumCover || "";
-      quickAlbumCoverInput.value = "";
-      quickAlbumCoverInput.click();
-      return;
+  document.getElementById("discover-album-preview").addEventListener("click", async (e) => {
+    const dlBtn = e.target.closest("#btn-import-catalog-dl");
+    const lazyBtn = e.target.closest("#btn-import-catalog-lazy");
+    if ((!dlBtn && !lazyBtn) || !discoveredAlbumPreview) return;
+    const btn = dlBtn || lazyBtn;
+    btn.disabled = true;
+    try {
+      const res = await api("/api/albums/import-catalog", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({
+          album: discoveredAlbumPreview.title,
+          artist: discoveredAlbumPreview.artist,
+          year: discoveredAlbumPreview.year || 0,
+          genre: discoveredAlbumPreview.genre || "",
+          cover_url: discoveredAlbumPreview.cover_url || "",
+          download: !!dlBtn,
+          tracks: discoveredAlbumPreview.tracks || []
+        })
+      });
+      showToast("Imported " + (res.imported || 0) + " tracks into " + discoveredAlbumPreview.title, "ok");
+      await loadTracks();
+      if (res.hydration_started) await checkHydrateStatus();
+    } catch (err) { showToast(err.message, "error"); }
+    finally { btn.disabled = false; }
+  });
+
+  // Import Tab Sub-tabs
+  document.querySelectorAll("button[data-import-mode]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const mode = btn.dataset.importMode;
+      document.querySelectorAll("button[data-import-mode]").forEach(b => b.classList.toggle("active", b === btn));
+      ["folder", "files", "url", "spotify"].forEach(m => {
+        document.getElementById("import-mode-" + m).classList.toggle("hidden", m !== mode);
+      });
+    });
+  });
+
+  // Import handlers
+  document.getElementById("btn-explore-folder").addEventListener("click", async () => {
+    const btn = document.getElementById("btn-explore-folder");
+    const input = document.getElementById("import-folder-path");
+    const prev = btn.textContent;
+    btn.disabled = true; btn.textContent = "Opening...";
+    try {
+      const res = await api("/api/fs/pick-folder", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({ initialDir: input.value.trim() })
+      });
+      if (res && res.path) input.value = res.path;
+    } catch (err) { showToast(err.message, "error"); }
+    finally { btn.disabled = false; btn.textContent = prev; }
+  });
+
+  document.getElementById("form-import-folder").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const f = e.target;
+    try {
+      const res = await api("/api/import/folder", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({
+          path: f.elements["path"].value.trim(),
+          artist: f.elements["artist"].value.trim(),
+          album: f.elements["album"].value.trim(),
+          move: !!f.elements["move"].checked
+        })
+      });
+      f.reset();
+      showToast("Imported " + (res.imported || 0) + " tracks from folder", "ok");
+      await loadTracks();
+    } catch (err) { showToast(err.message, "error"); }
+  });
+
+  document.getElementById("form-import-file").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      await api("/api/import/file", {method: "POST", body: new FormData(e.target)});
+      e.target.reset();
+      showToast("Track uploaded", "ok");
+      await loadTracks();
+    } catch (err) { showToast(err.message, "error"); }
+  });
+
+  const dropZone = document.getElementById("file-drop-zone");
+  dropZone.addEventListener("dragover", (e) => { e.preventDefault(); dropZone.classList.add("dragover"); });
+  dropZone.addEventListener("dragleave", () => dropZone.classList.remove("dragover"));
+  dropZone.addEventListener("drop", (e) => {
+    e.preventDefault();
+    dropZone.classList.remove("dragover");
+    if (e.dataTransfer && e.dataTransfer.files.length) {
+      document.getElementById("single-file-input").files = e.dataTransfer.files;
     }
-    const tile = e.target.closest(".album-tile");
-    if (!tile) return;
-    const albumName = tile.dataset.albumOpen || "";
-    const sel = document.getElementById("album-filter");
-    if (sel) sel.value = albumName;
-    setLibraryView("tracks");
-    loadTracks();
   });
 
+  document.getElementById("form-import-zip").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      const res = await api("/api/import/zip", {method: "POST", body: new FormData(e.target)});
+      e.target.reset();
+      showToast("Imported " + (res.tracks ? res.tracks.length : 0) + " tracks", "ok");
+      await loadTracks();
+    } catch (err) { showToast(err.message, "error"); }
+  });
+
+  document.getElementById("form-import-url").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    try {
+      await api("/api/import/url", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({ url: fd.get("url"), title: fd.get("title"), artist: fd.get("artist"), album: fd.get("album") })
+      });
+      e.target.reset();
+      showToast("URL imported", "ok");
+      await loadTracks();
+    } catch (err) { showToast(err.message, "error"); }
+  });
+
+  let ytAlbumInfo = null;
+  document.getElementById("form-inspect-yt-album").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const urlVal = document.getElementById("yt-album-url").value.trim();
+    const btn = document.getElementById("yt-inspect-btn");
+    const previewEl = document.getElementById("yt-album-preview");
+    if (!urlVal) return;
+    btn.disabled = true;
+    previewEl.innerHTML = "Inspecting YouTube video chapters via yt-dlp...";
+    try {
+      const info = await api("/api/albums/inspect-youtube", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({ url: urlVal })
+      });
+      ytAlbumInfo = info;
+      const chs = info.chapters || [];
+      if (chs.length === 0) {
+        previewEl.innerHTML = '<div class="muted">No chapters or timestamps found in this video.</div>';
+        return;
+      }
+      const rows = chs.map(ch =>
+        '<tr><td class="lcd-cell">' + ch.track_number + '</td><td><input type="text" data-yt-ch-title="' + (ch.track_number - 1) + '" value="' + escapeHtml(ch.title) + '"></td><td class="lcd-cell">' + formatDuration(ch.duration_sec) + '</td></tr>'
+      ).join("");
+      previewEl.innerHTML =
+        '<div class="grid-2" style="gap:8px; margin-bottom:8px;">' +
+          '<label class="field"><span>Album</span><input id="yt-imp-album" type="text" value="' + escapeHtml(info.title) + '"></label>' +
+          '<label class="field"><span>Artist</span><input id="yt-imp-artist" type="text" value="' + escapeHtml(info.uploader) + '"></label>' +
+          '<label class="field"><span>Year</span><input id="yt-imp-year" type="number" placeholder="2024"></label>' +
+          '<label class="field"><span>Genre</span><input id="yt-imp-genre" type="text" placeholder="Optional"></label>' +
+        '</div>' +
+        '<button type="button" id="btn-yt-split-import" class="btn btn-primary" style="margin-bottom:8px;">Download &amp; Split ' + chs.length + ' Tracks</button>' +
+        '<div class="table-wrap" style="max-height:220px; overflow:auto;"><table><thead><tr><th>#</th><th>Track Title</th><th>Time</th></tr></thead><tbody>' + rows + '</tbody></table></div>';
+    } catch (err) {
+      previewEl.innerHTML = '<div class="muted">' + escapeHtml(err.message) + '</div>';
+    } finally { btn.disabled = false; }
+  });
+
+  document.getElementById("yt-album-preview").addEventListener("click", async (e) => {
+    const btn = e.target.closest("#btn-yt-split-import");
+    if (!btn || !ytAlbumInfo) return;
+    const albumVal = document.getElementById("yt-imp-album").value.trim();
+    const artistVal = document.getElementById("yt-imp-artist").value.trim();
+    const yearVal = parseInt(document.getElementById("yt-imp-year").value, 10) || 0;
+    const genreVal = document.getElementById("yt-imp-genre").value.trim();
+    const tracks = (ytAlbumInfo.chapters || []).map((ch, idx) => {
+      const inp = document.querySelector('input[data-yt-ch-title="' + idx + '"]');
+      return Object.assign({}, ch, { title: inp ? inp.value.trim() : ch.title });
+    });
+    btn.disabled = true;
+    const prev = btn.textContent;
+    btn.textContent = "Downloading & Splitting...";
+    try {
+      const res = await api("/api/albums/import-youtube", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({
+          url: ytAlbumInfo.url, album: albumVal, artist: artistVal,
+          year: yearVal, genre: genreVal, cover_url: ytAlbumInfo.thumbnail_url || "", tracks: tracks
+        })
+      });
+      showToast("Split & imported " + (res.imported || 0) + " tracks into " + albumVal, "ok");
+      await loadTracks();
+    } catch (err) { showToast(err.message, "error"); }
+    finally { btn.disabled = false; btn.textContent = prev; }
+  });
+
+  document.getElementById("form-import-spotify").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      const res = await api("/api/import/spotify", {method: "POST", body: new FormData(e.target)});
+      e.target.reset();
+      showToast("Imported " + (res.tracks_imported || 0) + " tracks and " + (res.playlists_imported || 0) + " playlists (0 MB)", "ok");
+      await loadTracks();
+      await loadPlaylists();
+    } catch (err) { showToast(err.message, "error"); }
+  });
+
+  // Global Hydration Status
   let hydratePollTimer = null;
   let hydrateWasRunning = false;
 
@@ -2085,17 +2814,16 @@
     const err = st.err !== undefined ? st.err : (st.failed || 0);
     const done = st.done !== undefined ? st.done : (st.completed !== undefined ? st.completed : (ok + err));
     const current = st.current || st.current_track || st.track || "";
-    let msg = "Hydrating " + done + " / " + total;
-    if (current) msg += ": " + current;
-    msg += " (ok: " + ok + ", err: " + err + ")";
+    const pct = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0;
+    document.getElementById("hydrate-progress-fill").style.width = pct + "%";
+    let msg = "Hydrating " + done + " / " + total + " (" + pct + "%)";
+    if (current) msg += " — " + current;
+    msg += " [ok: " + ok + ", err: " + err + "]";
     return msg;
   }
 
   function stopHydratePolling() {
-    if (hydratePollTimer) {
-      clearInterval(hydratePollTimer);
-      hydratePollTimer = null;
-    }
+    if (hydratePollTimer) { clearInterval(hydratePollTimer); hydratePollTimer = null; }
   }
 
   async function checkHydrateStatus() {
@@ -2109,9 +2837,7 @@
         bar.classList.remove("hidden");
         textEl.textContent = formatHydrateStatus(st);
         if (allBtn) allBtn.disabled = true;
-        if (!hydratePollTimer) {
-          hydratePollTimer = setInterval(checkHydrateStatus, 1500);
-        }
+        if (!hydratePollTimer) hydratePollTimer = setInterval(checkHydrateStatus, 1500);
       } else {
         stopHydratePolling();
         if (allBtn) allBtn.disabled = false;
@@ -2134,33 +2860,26 @@
     const bar = document.getElementById("hydrate-status-bar");
     const textEl = document.getElementById("hydrate-status-text");
     const allBtn = document.getElementById("hydrate-all-btn");
-    const payload = typeof target === "string"
-      ? (target ? { playlist_id: target } : {})
-      : (target || {});
+    const payload = typeof target === "string" ? (target ? { playlist_id: target } : {}) : (target || {});
     try {
       if (allBtn) allBtn.disabled = true;
       await api("/api/hydrate", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {"Content-Type": "application/json"},
         body: JSON.stringify(payload)
       });
       hydrateWasRunning = true;
       bar.classList.remove("hidden");
       textEl.textContent = "Starting hydration...";
+      document.getElementById("hydrate-progress-fill").style.width = "0%";
       stopHydratePolling();
       await checkHydrateStatus();
-      if (hydrateWasRunning && !hydratePollTimer) {
-        hydratePollTimer = setInterval(checkHydrateStatus, 1500);
-      }
+      if (hydrateWasRunning && !hydratePollTimer) hydratePollTimer = setInterval(checkHydrateStatus, 1500);
     } catch (err) {
       if (allBtn) allBtn.disabled = false;
       showToast("Failed to start hydration: " + err.message, "error");
     }
   }
-
-  document.getElementById("hydrate-all-btn").addEventListener("click", () => {
-    startHydrate("");
-  });
 
   document.getElementById("hydrate-cancel-btn").addEventListener("click", async () => {
     const btn = document.getElementById("hydrate-cancel-btn");
@@ -2169,79 +2888,16 @@
       await api("/api/hydrate/cancel", { method: "POST" });
       showToast("Stopping hydration...", "ok");
       await checkHydrateStatus();
-    } catch (err) {
-      showToast("Failed to stop hydration: " + err.message, "error");
-    } finally {
-      btn.disabled = false;
-    }
+    } catch (err) { showToast("Failed to stop hydration: " + err.message, "error"); }
+    finally { btn.disabled = false; }
   });
 
-  document.getElementById("search-btn").addEventListener("click", loadTracks);
-  document.getElementById("refresh-btn").addEventListener("click", loadTracks);
-  document.getElementById("album-filter").addEventListener("change", () => {
-    setLibraryView("tracks");
-    loadTracks();
-  });
-  document.getElementById("search-input").addEventListener("keydown", (e) => {
-    if (e.key === "Enter") loadTracks();
-  });
-
-  loadTracks();
-  async function loadStarredAlbums() {
-    const listEl = document.getElementById("starred-albums-list");
-    const countEl = document.getElementById("starred-albums-count");
-    if (!listEl) return;
-    try {
-      const data = await api("/api/albums/starred");
-      const list = data.albums || [];
-      if (countEl) countEl.textContent = list.length + " starred albums";
-      if (list.length === 0) {
-        listEl.innerHTML = '<div class="muted">No starred albums.</div>';
-        return;
-      }
-      listEl.innerHTML = list.map(a => {
-        const coverHtml = a.cover_track_id
-          ? '<img src="/api/tracks/' + encodeURIComponent(a.cover_track_id) + '/cover" onerror="this.style.display=\'none\'; this.parentNode.textContent=\'♪\';">'
-          : '♪';
-        return '<div class="playlist-card">' +
-          '<div class="playlist-card-left">' +
-            '<div class="playlist-cover-thumb">' + coverHtml + '</div>' +
-            '<div style="min-width:0;">' +
-              '<div><strong>' + escapeHtml(a.album) + '</strong> <span class="muted">(' + (a.track_count || 0) + ' tracks)</span></div>' +
-              '<div class="muted">' + escapeHtml(a.artist || "Unknown Artist") + ' · <span class="track-id-sub">' + escapeHtml(a.album_id) + '</span></div>' +
-            '</div>' +
-          '</div>' +
-          '<div class="actions">' +
-            '<button type="button" class="btn btn-sm btn-danger" data-unstar-album="' + escapeHtml(a.album_id) + '">Unstar</button>' +
-          '</div>' +
-        '</div>';
-      }).join("");
-    } catch (err) {
-      listEl.innerHTML = '<div class="muted">' + escapeHtml(err.message) + '</div>';
-    }
+  // Initial load & hash routing
+  const initHash = (location.hash || "").replace(/^#/, "");
+  if (initHash && ["library", "playlists", "discover", "import"].includes(initHash)) {
+    switchTab(initHash, false);
   }
-
-  document.getElementById("refresh-starred-albums-btn").addEventListener("click", loadStarredAlbums);
-
-  document.getElementById("starred-albums-list").addEventListener("click", async (e) => {
-    const btn = e.target.closest("button[data-unstar-album]");
-    if (!btn) return;
-    const albumId = btn.dataset.unstarAlbum;
-    btn.disabled = true;
-    try {
-      await api("/api/albums/star", {
-        method: "POST",
-        headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({ album_id: albumId, starred: false })
-      });
-      showToast("Album removed from starred", "ok");
-      await loadStarredAlbums();
-    } catch (err) {
-      showToast(err.message, "error");
-      btn.disabled = false;
-    }
-  });
-
+  loadTracks();
   loadPlaylists();
   loadStarredAlbums();
   checkHydrateStatus();

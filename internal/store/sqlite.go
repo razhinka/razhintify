@@ -88,11 +88,45 @@ func boolToInt(b bool) int {
 
 // ── Tracks ───────────────────────────────────────────────────────────────────
 
-const trackSelectColumns = `id, title, artist, album_artist, album, genre, year, track_number, duration_sec,
+const trackSelectColumns = `id, title, artist, artists_json, album_artist, album, genre, year, track_number, duration_sec,
        file_ext, mime_type, file_size_bytes,
        source_type, source_url, cover_url,
        gdrive_file_id, gdrive_cover_id, is_starred, starred_at,
        added_at, updated_at`
+
+func marshalArtistsJSON(artists []string) string {
+	if len(artists) == 0 {
+		return "[]"
+	}
+	cleaned := make([]string, 0, len(artists))
+	for _, a := range artists {
+		if t := strings.TrimSpace(a); t != "" {
+			cleaned = append(cleaned, t)
+		}
+	}
+	if len(cleaned) == 0 {
+		return "[]"
+	}
+	b, err := json.Marshal(cleaned)
+	if err != nil {
+		return "[]"
+	}
+	return string(b)
+}
+
+func unmarshalArtistsJSON(raw string) []string {
+	if raw == "" || raw == "[]" {
+		return nil
+	}
+	var out []string
+	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+		return nil
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
 
 func (r *SQLiteRepository) UpsertTrack(ctx context.Context, track domain.Track) error {
 	now := time.Now().UTC()
@@ -125,17 +159,20 @@ func (r *SQLiteRepository) UpsertTrack(ctx context.Context, track domain.Track) 
 		sourceType = domain.SourceManual
 	}
 
+	artistsJSON := marshalArtistsJSON(track.Artists)
+
 	const q = `
 INSERT INTO tracks (
-    id, title, artist, album_artist, album, genre, year, track_number, duration_sec,
+    id, title, artist, artists_json, album_artist, album, genre, year, track_number, duration_sec,
     file_ext, mime_type, file_size_bytes,
     source_type, source_url, cover_url,
     gdrive_file_id, gdrive_cover_id, is_starred, starred_at,
     added_at, updated_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET
     title = excluded.title,
     artist = excluded.artist,
+    artists_json = CASE WHEN excluded.artists_json != '[]' AND excluded.artists_json != '' THEN excluded.artists_json ELSE tracks.artists_json END,
     album_artist = COALESCE(NULLIF(excluded.album_artist, ''), tracks.album_artist),
     album = excluded.album,
     genre = excluded.genre,
@@ -163,6 +200,7 @@ ON CONFLICT(id) DO UPDATE SET
 		track.ID,
 		track.Title,
 		track.Artist,
+		artistsJSON,
 		track.AlbumArtist,
 		track.Album,
 		track.Genre,
@@ -184,6 +222,50 @@ ON CONFLICT(id) DO UPDATE SET
 	)
 	if err != nil {
 		return fmt.Errorf("store: upsert track %q: %w", track.ID, err)
+	}
+	return nil
+}
+
+// UpdateTrackMetadata explicitly updates editable metadata fields including allowing
+// album_artist and artists_json to be cleared to empty values.
+func (r *SQLiteRepository) UpdateTrackMetadata(ctx context.Context, track domain.Track) error {
+	now := track.UpdatedAt
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	const q = `
+UPDATE tracks SET
+    title = ?,
+    artist = ?,
+    artists_json = ?,
+    album_artist = ?,
+    album = ?,
+    genre = ?,
+    year = ?,
+    track_number = ?,
+    cover_url = ?,
+    updated_at = ?
+WHERE id = ?;
+`
+	res, err := r.db.ExecContext(ctx, q,
+		track.Title,
+		track.Artist,
+		marshalArtistsJSON(track.Artists),
+		track.AlbumArtist,
+		track.Album,
+		track.Genre,
+		track.Year,
+		track.TrackNumber,
+		track.CoverURL,
+		formatTS(now),
+		track.ID,
+	)
+	if err != nil {
+		return fmt.Errorf("store: update track metadata %q: %w", track.ID, err)
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return domain.ErrTrackNotFound
 	}
 	return nil
 }
@@ -237,6 +319,7 @@ type rowScanner interface {
 func scanTrack(s rowScanner) (domain.Track, error) {
 	var (
 		t            domain.Track
+		artistsJSON  string
 		fileExt      string
 		sourceType   string
 		isStarred    int
@@ -245,7 +328,7 @@ func scanTrack(s rowScanner) (domain.Track, error) {
 		updatedAtStr string
 	)
 	err := s.Scan(
-		&t.ID, &t.Title, &t.Artist, &t.AlbumArtist, &t.Album,
+		&t.ID, &t.Title, &t.Artist, &artistsJSON, &t.AlbumArtist, &t.Album,
 		&t.Genre, &t.Year, &t.TrackNumber, &t.DurationSec,
 		&fileExt, &t.MimeType, &t.FileSizeBytes,
 		&sourceType, &t.SourceURL, &t.CoverURL,
@@ -255,6 +338,7 @@ func scanTrack(s rowScanner) (domain.Track, error) {
 	if err != nil {
 		return domain.Track{}, err
 	}
+	t.Artists = unmarshalArtistsJSON(artistsJSON)
 	t.FileExt = domain.FileExt(fileExt)
 	t.SourceType = domain.SourceType(sourceType)
 	t.IsStarred = isStarred != 0
@@ -686,4 +770,46 @@ ORDER BY occurred_at ASC, event_id ASC;
 		return nil, fmt.Errorf("store: iterate events: %w", err)
 	}
 	return out, nil
+}
+
+// ── Artist Exceptions ────────────────────────────────────────────────────────
+
+func (r *SQLiteRepository) ListArtistExceptions(ctx context.Context) ([]string, error) {
+	rows, err := r.db.QueryContext(ctx, `SELECT name FROM artist_exceptions ORDER BY lower(name) ASC;`)
+	if err != nil {
+		return nil, fmt.Errorf("store: list artist exceptions: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]string, 0)
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, fmt.Errorf("store: scan artist exception: %w", err)
+		}
+		out = append(out, name)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: iterate artist exceptions: %w", err)
+	}
+	return out, nil
+}
+
+func (r *SQLiteRepository) AddArtistException(ctx context.Context, name string) error {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		return fmt.Errorf("store: artist exception name is required")
+	}
+	if _, err := r.db.ExecContext(ctx, `INSERT OR IGNORE INTO artist_exceptions (name) VALUES (?);`, trimmed); err != nil {
+		return fmt.Errorf("store: add artist exception %q: %w", trimmed, err)
+	}
+	return nil
+}
+
+func (r *SQLiteRepository) DeleteArtistException(ctx context.Context, name string) error {
+	trimmed := strings.TrimSpace(name)
+	if _, err := r.db.ExecContext(ctx, `DELETE FROM artist_exceptions WHERE lower(name) = lower(?);`, trimmed); err != nil {
+		return fmt.Errorf("store: delete artist exception %q: %w", trimmed, err)
+	}
+	return nil
 }

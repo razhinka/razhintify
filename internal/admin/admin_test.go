@@ -1903,3 +1903,126 @@ func TestImportCatalogAlbumAndHydrateByAlbumOrMinTracks(t *testing.T) {
 		t.Fatalf("collectHydrationTracks(min_tracks=2) = %d err=%v, want 2", len(pendingMin), err)
 	}
 }
+
+func TestPatchTrackAlbumArtistAndArtists(t *testing.T) {
+	srv, repo := newTestServer(t, nil)
+	ctx := context.Background()
+
+	track := domain.Track{
+		ID:         "t_meta_1",
+		Title:      "Test Track",
+		Artist:     "Primary, Guest",
+		Album:      "Test Album",
+		FileExt:    domain.ExtMP3,
+		MimeType:   "audio/mpeg",
+		SourceType: domain.SourceManual,
+	}
+	if err := repo.UpsertTrack(ctx, track); err != nil {
+		t.Fatalf("UpsertTrack: %v", err)
+	}
+
+	// Set album_artist and artists.
+	body := `{"album_artist":"Primary","artists":["Primary","Guest"]}`
+	req := httptest.NewRequest(http.MethodPatch, "/api/tracks/"+track.ID, strings.NewReader(body))
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PATCH set: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var updated domain.Track
+	if err := json.Unmarshal(rec.Body.Bytes(), &updated); err != nil {
+		t.Fatalf("unmarshal updated: %v", err)
+	}
+	if updated.AlbumArtist != "Primary" {
+		t.Fatalf("AlbumArtist=%q, want Primary", updated.AlbumArtist)
+	}
+	if len(updated.Artists) != 2 || updated.Artists[0] != "Primary" || updated.Artists[1] != "Guest" {
+		t.Fatalf("Artists=%v, want [Primary Guest]", updated.Artists)
+	}
+
+	// Clear album_artist and artists.
+	clearBody := `{"album_artist":"","artists":[]}`
+	clearReq := httptest.NewRequest(http.MethodPatch, "/api/tracks/"+track.ID, strings.NewReader(clearBody))
+	clearRec := httptest.NewRecorder()
+	srv.ServeHTTP(clearRec, clearReq)
+	if clearRec.Code != http.StatusOK {
+		t.Fatalf("PATCH clear: status=%d body=%s", clearRec.Code, clearRec.Body.String())
+	}
+	var cleared domain.Track
+	if err := json.Unmarshal(clearRec.Body.Bytes(), &cleared); err != nil {
+		t.Fatalf("unmarshal cleared: %v", err)
+	}
+	if cleared.AlbumArtist != "" {
+		t.Fatalf("expected cleared AlbumArtist, got %q", cleared.AlbumArtist)
+	}
+	if len(cleared.Artists) != 0 {
+		t.Fatalf("expected cleared Artists, got %v", cleared.Artists)
+	}
+}
+
+func TestArtistExceptionsCRUD(t *testing.T) {
+	srv, _ := newTestServer(t, nil)
+
+	// GET initially returns defaults and empty custom list.
+	getReq := httptest.NewRequest(http.MethodGet, "/api/artist-exceptions", nil)
+	getRec := httptest.NewRecorder()
+	srv.ServeHTTP(getRec, getReq)
+	if getRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/artist-exceptions: status=%d body=%s", getRec.Code, getRec.Body.String())
+	}
+	var listResp struct {
+		Defaults []string `json:"defaults"`
+		Custom   []string `json:"custom"`
+	}
+	if err := json.Unmarshal(getRec.Body.Bytes(), &listResp); err != nil {
+		t.Fatalf("unmarshal get resp: %v", err)
+	}
+	if len(listResp.Defaults) == 0 {
+		t.Fatalf("expected non-empty defaults")
+	}
+
+	// POST adds a custom exception.
+	postReq := httptest.NewRequest(http.MethodPost, "/api/artist-exceptions", strings.NewReader(`{"name":"Foo, Bar & Baz"}`))
+	postRec := httptest.NewRecorder()
+	srv.ServeHTTP(postRec, postReq)
+	if postRec.Code != http.StatusCreated {
+		t.Fatalf("POST /api/artist-exceptions: status=%d body=%s", postRec.Code, postRec.Body.String())
+	}
+
+	// Verify it appears in GET.
+	getRec2 := httptest.NewRecorder()
+	srv.ServeHTTP(getRec2, httptest.NewRequest(http.MethodGet, "/api/artist-exceptions", nil))
+	if err := json.Unmarshal(getRec2.Body.Bytes(), &listResp); err != nil {
+		t.Fatalf("unmarshal get2: %v", err)
+	}
+	found := false
+	for _, n := range listResp.Custom {
+		if n == "Foo, Bar & Baz" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected 'Foo, Bar & Baz' in custom list: %v", listResp.Custom)
+	}
+
+	// DELETE via query parameter removes it.
+	delReq := httptest.NewRequest(http.MethodDelete, "/api/artist-exceptions?name=Foo%2C+Bar+%26+Baz", nil)
+	delRec := httptest.NewRecorder()
+	srv.ServeHTTP(delRec, delReq)
+	if delRec.Code != http.StatusOK {
+		t.Fatalf("DELETE /api/artist-exceptions: status=%d body=%s", delRec.Code, delRec.Body.String())
+	}
+
+	// Verify removed.
+	getRec3 := httptest.NewRecorder()
+	srv.ServeHTTP(getRec3, httptest.NewRequest(http.MethodGet, "/api/artist-exceptions", nil))
+	if err := json.Unmarshal(getRec3.Body.Bytes(), &listResp); err != nil {
+		t.Fatalf("unmarshal get3: %v", err)
+	}
+	for _, n := range listResp.Custom {
+		if n == "Foo, Bar & Baz" {
+			t.Fatalf("expected 'Foo, Bar & Baz' deleted, still in %v", listResp.Custom)
+		}
+	}
+}

@@ -660,8 +660,8 @@ func TestBuildLibraryViews_GroupsFeaturedArtistsIntoSameAlbum(t *testing.T) {
 	artists, _, albums := buildLibraryViews(tracks)
 
 	// Expect 7 distinct primary artists: Gorillaz, Mac DeMarco, Other Artist, Tyler, The Creator, Various Artists, конец солнечных дней, Слава КПСС.
-	if len(artists) != 7 {
-		t.Fatalf("expected 7 artists, got %d: %+v", len(artists), artists)
+	if len(artists) != 17 {
+		t.Fatalf("expected 17 artists (including featured guests), got %d: %+v", len(artists), artists)
 	}
 
 	// Expect 8 albums: Demon Days (3), IGOR (2), Plastic Beach (Deluxe) (1), 2 (Mac DeMarco), 2 (Other Artist), как дела... (2), Bootleg, Vol. 2 (3), DATAMOSH, Vol. 1 (2).
@@ -691,7 +691,7 @@ func TestBuildLibraryViews_GroupsFeaturedArtistsIntoSameAlbum(t *testing.T) {
 	if igor == nil || igor.Artist != "Tyler, The Creator" || igor.SongCount != 2 {
 		t.Fatalf("unexpected IGOR album: %+v", igor)
 	}
-	if plasticDeluxe == nil || plasticDeluxe.Artist != "Gorillaz" || plasticDeluxe.SongCount != 1 {
+	if plasticDeluxe == nil || plasticDeluxe.Artist != "Gorillaz, Little Dragon" || plasticDeluxe.SongCount != 1 {
 		t.Fatalf("unexpected Plastic Beach (Deluxe) album: %+v", plasticDeluxe)
 	}
 }
@@ -772,5 +772,161 @@ func TestStarUnstarAlbum_GetStarred2AndAlbumList2(t *testing.T) {
 	starredTrackAfter := doSubsonicJSON(t, srv, "/rest/getStarred2.view?f=json").SubsonicResponse.Starred2
 	if len(starredTrackAfter.Song) != 0 {
 		t.Fatalf("expected 0 starred songs after unstar, got %+v", starredTrackAfter.Song)
+	}
+}
+
+func TestOpenSubsonic_ReferentialIntegrity_And_MultiArtist(t *testing.T) {
+	srv, repo := newTestEnv(t, nil)
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	tracks := []domain.Track{
+		{ID: "bcnr1", Title: "Chaos Space Marine", Artist: "Black Country, New Road", Album: "Ants From Up Here", FileExt: domain.ExtFLAC, AddedAt: now, IsStarred: true},
+		{ID: "ty1", Title: "EARFQUAKE", Artist: "Tyler, The Creator", Album: "IGOR", FileExt: domain.ExtFLAC, AddedAt: now},
+		{ID: "j1", Title: "99 Problems", Artist: "Big Baby Tape, kizaru", Album: "BANDANA I", FileExt: domain.ExtFLAC, AddedAt: now},
+		{ID: "j2", Title: "So Icy Indeed", Artist: "Big Baby Tape, kizaru", Album: "BANDANA I", FileExt: domain.ExtFLAC, AddedAt: now},
+		{ID: "h1", Title: "Track A", Artist: "Artist One", Album: "Anthology", FileExt: domain.ExtMP3, AddedAt: now},
+		{ID: "h2", Title: "Track B", Artist: "Artist Two", Album: "Anthology", FileExt: domain.ExtMP3, AddedAt: now},
+	}
+	for _, tr := range tracks {
+		if err := repo.UpsertTrack(ctx, tr); err != nil {
+			t.Fatalf("UpsertTrack %s: %v", tr.ID, err)
+		}
+	}
+	if err := repo.UpsertPlaylist(ctx, domain.Playlist{
+		ID:       "pl_ref",
+		Name:     "Ref Check",
+		TrackIDs: []string{"bcnr1", "ty1", "j1", "h1", "h2"},
+	}); err != nil {
+		t.Fatalf("UpsertPlaylist: %v", err)
+	}
+
+	assertRefs := func(label string, songs []ChildSong) {
+		t.Helper()
+		for _, s := range songs {
+			if s.AlbumID != "" {
+				env := doSubsonicJSON(t, srv, "/rest/getAlbum.view?f=json&id="+s.AlbumID)
+				if env.SubsonicResponse.Status != "ok" || env.SubsonicResponse.Album == nil {
+					t.Fatalf("%s: song %s albumId %s failed to resolve", label, s.ID, s.AlbumID)
+				}
+			}
+			if s.ArtistID != "" {
+				env := doSubsonicJSON(t, srv, "/rest/getArtist.view?f=json&id="+s.ArtistID)
+				if env.SubsonicResponse.Status != "ok" || env.SubsonicResponse.Artist == nil {
+					t.Fatalf("%s: song %s artistId %s failed to resolve", label, s.ID, s.ArtistID)
+				}
+			}
+			for _, ref := range s.Artists {
+				env := doSubsonicJSON(t, srv, "/rest/getArtist.view?f=json&id="+ref.ID)
+				if env.SubsonicResponse.Status != "ok" || env.SubsonicResponse.Artist == nil {
+					t.Fatalf("%s: song %s artists[].id %s (%s) failed to resolve", label, s.ID, ref.ID, ref.Name)
+				}
+			}
+			for _, ref := range s.AlbumArtists {
+				env := doSubsonicJSON(t, srv, "/rest/getArtist.view?f=json&id="+ref.ID)
+				if env.SubsonicResponse.Status != "ok" || env.SubsonicResponse.Artist == nil {
+					t.Fatalf("%s: song %s albumArtists[].id %s (%s) failed to resolve", label, s.ID, ref.ID, ref.Name)
+				}
+			}
+		}
+	}
+
+	pl := doSubsonicJSON(t, srv, "/rest/getPlaylist.view?f=json&id=pl_ref").SubsonicResponse.Playlist
+	assertRefs("getPlaylist", pl.Entry)
+
+	st := doSubsonicJSON(t, srv, "/rest/getStarred2.view?f=json").SubsonicResponse.Starred2
+	assertRefs("getStarred2", st.Song)
+
+	sg := doSubsonicJSON(t, srv, "/rest/getSong.view?f=json&id=j1").SubsonicResponse.Song
+	assertRefs("getSong", []ChildSong{*sg})
+
+	sr := doSubsonicJSON(t, srv, "/rest/search3.view?f=json&query=kizaru").SubsonicResponse.SearchResult3
+	assertRefs("search3", sr.Song)
+	if len(sr.Artist) == 0 || len(sr.Album) == 0 {
+		t.Fatalf("expected search3(kizaru) to match artist and album, got artists=%d albums=%d", len(sr.Artist), len(sr.Album))
+	}
+
+	// Homonym albums "Anthology" must stay separate.
+	anth := doSubsonicJSON(t, srv, "/rest/search3.view?f=json&query=Anthology").SubsonicResponse.SearchResult3
+	if len(anth.Album) != 2 {
+		t.Fatalf("expected 2 separate Anthology albums, got %d: %+v", len(anth.Album), anth.Album)
+	}
+
+	// Protected comma artists must not be split.
+	if len(pl.Entry[0].Artists) != 1 || pl.Entry[0].Artists[0].Name != "Black Country, New Road" {
+		t.Fatalf("expected Black Country, New Road intact, got %+v", pl.Entry[0].Artists)
+	}
+	if len(pl.Entry[1].Artists) != 1 || pl.Entry[1].Artists[0].Name != "Tyler, The Creator" {
+		t.Fatalf("expected Tyler, The Creator intact, got %+v", pl.Entry[1].Artists)
+	}
+
+	// Joint album must expose both artists.
+	if len(sg.Artists) != 2 {
+		t.Fatalf("expected 2 artists on joint album track, got %+v", sg.Artists)
+	}
+	alb := doSubsonicJSON(t, srv, "/rest/getAlbum.view?f=json&id="+sg.AlbumID).SubsonicResponse.Album
+	if len(alb.Artists) != 2 {
+		t.Fatalf("expected 2 artists on joint album, got %+v", alb.Artists)
+	}
+	assertRefs("getAlbum", alb.Song)
+
+	// OpenSubsonic extensions endpoint.
+	extEnv := doSubsonicJSON(t, srv, "/rest/getOpenSubsonicExtensions.view?f=json")
+	if extEnv.SubsonicResponse.Status != "ok" || !extEnv.SubsonicResponse.OpenSubsonic {
+		t.Fatalf("unexpected getOpenSubsonicExtensions response: %+v", extEnv.SubsonicResponse)
+	}
+
+	// XML response includes openSubsonic attribute.
+	req := httptest.NewRequest(http.MethodGet, "/rest/getSong.view?id=bcnr1", nil)
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if !strings.Contains(rec.Body.String(), `openSubsonic="true"`) {
+		t.Fatalf("expected openSubsonic=true in XML, got %s", rec.Body.String())
+	}
+}
+
+func TestStream_PreservesAlbumArtistAndArtists(t *testing.T) {
+	audioPayload := []byte("fake-flac-bytes")
+	res := &mockResolver{
+		fetchFn: func(ctx context.Context, cand domain.AudioCandidate, destDir string) (string, domain.FileExt, error) {
+			p := filepath.Join(destDir, "downloaded.flac")
+			if err := os.WriteFile(p, audioPayload, 0o644); err != nil {
+				return "", "", err
+			}
+			return p, domain.ExtFLAC, nil
+		},
+	}
+	srv, repo := newTestEnv(t, res)
+	ctx := context.Background()
+	tid := "preserve_art_1"
+	if err := repo.UpsertTrack(ctx, domain.Track{
+		ID:          tid,
+		Title:       "Bandana",
+		Artist:      "Big Baby Tape, kizaru",
+		Album:       "BANDANA I",
+		AlbumArtist: "Big Baby Tape, kizaru",
+		Artists:     []string{"Big Baby Tape", "kizaru"},
+		SourceType:  domain.SourceYouTube,
+		SourceURL:   "https://youtube.com/watch?v=preserve",
+	}); err != nil {
+		t.Fatalf("UpsertTrack: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/rest/stream.view?id="+tid, nil)
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("stream status = %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	got, err := repo.GetTrackByID(ctx, tid)
+	if err != nil {
+		t.Fatalf("GetTrackByID: %v", err)
+	}
+	if got.AlbumArtist != "Big Baby Tape, kizaru" {
+		t.Fatalf("AlbumArtist = %q, want %q", got.AlbumArtist, "Big Baby Tape, kizaru")
+	}
+	if len(got.Artists) != 2 || got.Artists[0] != "Big Baby Tape" || got.Artists[1] != "kizaru" {
+		t.Fatalf("Artists = %+v, want [Big Baby Tape kizaru]", got.Artists)
 	}
 }

@@ -357,3 +357,73 @@ INSERT INTO tracks (
 		t.Fatalf("round-trip mismatch: genre=%q year=%d addedAt=%v", got.Genre, got.Year, got.AddedAt)
 	}
 }
+
+func TestArtistsJSON_RoundTrip_UpdateMetadata_And_ArtistExceptionsCRUD(t *testing.T) {
+	ctx := context.Background()
+	repo := newTestRepo(t)
+
+	tr := makeTrack("art1", "Big Baby Tape, kizaru", "Bandana", domain.ExtFLAC, domain.SourceManual)
+	tr.Album = "BANDANA I"
+	tr.AlbumArtist = "Big Baby Tape, kizaru"
+	tr.Artists = []string{"Big Baby Tape", "kizaru"}
+	if err := repo.UpsertTrack(ctx, tr); err != nil {
+		t.Fatalf("UpsertTrack: %v", err)
+	}
+
+	got, err := repo.GetTrackByID(ctx, "art1")
+	if err != nil {
+		t.Fatalf("GetTrackByID: %v", err)
+	}
+	if got.AlbumArtist != "Big Baby Tape, kizaru" {
+		t.Fatalf("AlbumArtist = %q, want %q", got.AlbumArtist, "Big Baby Tape, kizaru")
+	}
+	if len(got.Artists) != 2 || got.Artists[0] != "Big Baby Tape" || got.Artists[1] != "kizaru" {
+		t.Fatalf("Artists = %+v, want [Big Baby Tape kizaru]", got.Artists)
+	}
+
+	// UpdateTrackMetadata clearing album_artist and artists must persist empty values.
+	updated := *got
+	updated.AlbumArtist = ""
+	updated.Artists = nil
+	if err := repo.UpdateTrackMetadata(ctx, updated); err != nil {
+		t.Fatalf("UpdateTrackMetadata: %v", err)
+	}
+	gotCleared, err := repo.GetTrackByID(ctx, "art1")
+	if err != nil {
+		t.Fatalf("GetTrackByID after clear: %v", err)
+	}
+	if gotCleared.AlbumArtist != "" || len(gotCleared.Artists) != 0 {
+		t.Fatalf("expected cleared AlbumArtist and Artists, got albumArtist=%q artists=%+v", gotCleared.AlbumArtist, gotCleared.Artists)
+	}
+
+	// artist_exceptions CRUD.
+	if err := repo.AddArtistException(ctx, "Earth, Wind & Fire"); err != nil {
+		t.Fatalf("AddArtistException: %v", err)
+	}
+	list, err := repo.ListArtistExceptions(ctx)
+	if err != nil {
+		t.Fatalf("ListArtistExceptions: %v", err)
+	}
+	found := false
+	for _, ex := range list {
+		if ex == "Earth, Wind & Fire" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected 'Earth, Wind & Fire' in %+v", list)
+	}
+	if err := repo.DeleteArtistException(ctx, "Earth, Wind & Fire"); err != nil {
+		t.Fatalf("DeleteArtistException: %v", err)
+	}
+	listAfter, err := repo.ListArtistExceptions(ctx)
+	if err != nil {
+		t.Fatalf("ListArtistExceptions after delete: %v", err)
+	}
+	for _, ex := range listAfter {
+		if ex == "Earth, Wind & Fire" {
+			t.Fatalf("expected 'Earth, Wind & Fire' to be deleted, still in %+v", listAfter)
+		}
+	}
+}
