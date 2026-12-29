@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -87,6 +88,12 @@ func boolToInt(b bool) int {
 
 // ── Tracks ───────────────────────────────────────────────────────────────────
 
+const trackSelectColumns = `id, title, artist, album_artist, album, genre, year, track_number, duration_sec,
+       file_ext, mime_type, file_size_bytes,
+       source_type, source_url, cover_url,
+       gdrive_file_id, gdrive_cover_id, is_starred, starred_at,
+       added_at, updated_at`
+
 func (r *SQLiteRepository) UpsertTrack(ctx context.Context, track domain.Track) error {
 	now := time.Now().UTC()
 	addedAt := track.AddedAt
@@ -96,6 +103,15 @@ func (r *SQLiteRepository) UpsertTrack(ctx context.Context, track domain.Track) 
 	updatedAt := track.UpdatedAt
 	if updatedAt.IsZero() {
 		updatedAt = now
+	}
+
+	starredAtStr := ""
+	if track.IsStarred {
+		if !track.StarredAt.IsZero() {
+			starredAtStr = formatTS(track.StarredAt)
+		} else {
+			starredAtStr = formatTS(updatedAt)
+		}
 	}
 
 	ext := domain.NormalizeExt(string(track.FileExt))
@@ -114,9 +130,9 @@ INSERT INTO tracks (
     id, title, artist, album_artist, album, genre, year, track_number, duration_sec,
     file_ext, mime_type, file_size_bytes,
     source_type, source_url, cover_url,
-    gdrive_file_id, gdrive_cover_id, is_starred,
+    gdrive_file_id, gdrive_cover_id, is_starred, starred_at,
     added_at, updated_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET
     title = excluded.title,
     artist = excluded.artist,
@@ -135,6 +151,11 @@ ON CONFLICT(id) DO UPDATE SET
     gdrive_file_id = COALESCE(NULLIF(excluded.gdrive_file_id, ''), tracks.gdrive_file_id),
     gdrive_cover_id = COALESCE(NULLIF(excluded.gdrive_cover_id, ''), tracks.gdrive_cover_id),
     is_starred = MAX(tracks.is_starred, excluded.is_starred),
+    starred_at = CASE
+        WHEN tracks.starred_at != '' THEN tracks.starred_at
+        WHEN excluded.is_starred = 1 THEN excluded.starred_at
+        ELSE ''
+    END,
     added_at = tracks.added_at,
     updated_at = excluded.updated_at;
 `
@@ -157,6 +178,7 @@ ON CONFLICT(id) DO UPDATE SET
 		track.GDriveFileID,
 		track.GDriveCoverID,
 		boolToInt(track.IsStarred),
+		starredAtStr,
 		formatTS(addedAt),
 		formatTS(updatedAt),
 	)
@@ -167,15 +189,7 @@ ON CONFLICT(id) DO UPDATE SET
 }
 
 func (r *SQLiteRepository) GetTrackByID(ctx context.Context, trackID string) (*domain.Track, error) {
-	const q = `
-SELECT id, title, artist, album_artist, album, genre, year, track_number, duration_sec,
-       file_ext, mime_type, file_size_bytes,
-       source_type, source_url, cover_url,
-       gdrive_file_id, gdrive_cover_id, is_starred,
-       added_at, updated_at
-FROM tracks
-WHERE id = ?;
-`
+	const q = `SELECT ` + trackSelectColumns + ` FROM tracks WHERE id = ?;`
 	row := r.db.QueryRowContext(ctx, q, trackID)
 	t, err := scanTrack(row)
 	if err != nil {
@@ -188,44 +202,24 @@ WHERE id = ?;
 }
 
 func (r *SQLiteRepository) ListAllTracks(ctx context.Context) ([]domain.Track, error) {
-	const q = `
-SELECT id, title, artist, album_artist, album, genre, year, track_number, duration_sec,
-       file_ext, mime_type, file_size_bytes,
-       source_type, source_url, cover_url,
-       gdrive_file_id, gdrive_cover_id, is_starred,
-       added_at, updated_at
-FROM tracks
-ORDER BY added_at ASC, id ASC;
-`
+	const q = `SELECT ` + trackSelectColumns + ` FROM tracks ORDER BY added_at ASC, id ASC;`
 	return r.queryTracks(ctx, q)
 }
 
 func (r *SQLiteRepository) ListUnsyncedStarredTracks(ctx context.Context) ([]domain.Track, error) {
-	const q = `
-SELECT id, title, artist, album_artist, album, genre, year, track_number, duration_sec,
-       file_ext, mime_type, file_size_bytes,
-       source_type, source_url, cover_url,
-       gdrive_file_id, gdrive_cover_id, is_starred,
-       added_at, updated_at
+	const q = `SELECT ` + trackSelectColumns + `
 FROM tracks
 WHERE is_starred = 1 AND (gdrive_file_id = '' OR gdrive_file_id IS NULL)
-ORDER BY added_at ASC, id ASC;
-`
+ORDER BY added_at ASC, id ASC;`
 	return r.queryTracks(ctx, q)
 }
 
 // ListUnsyncedTracks returns all tracks that have not yet been uploaded to Google Drive.
 func (r *SQLiteRepository) ListUnsyncedTracks(ctx context.Context) ([]domain.Track, error) {
-	const q = `
-SELECT id, title, artist, album_artist, album, genre, year, track_number, duration_sec,
-       file_ext, mime_type, file_size_bytes,
-       source_type, source_url, cover_url,
-       gdrive_file_id, gdrive_cover_id, is_starred,
-       added_at, updated_at
+	const q = `SELECT ` + trackSelectColumns + `
 FROM tracks
 WHERE gdrive_file_id = '' OR gdrive_file_id IS NULL
-ORDER BY added_at ASC, id ASC;
-`
+ORDER BY added_at ASC, id ASC;`
 	return r.queryTracks(ctx, q)
 }
 
@@ -242,34 +236,21 @@ type rowScanner interface {
 
 func scanTrack(s rowScanner) (domain.Track, error) {
 	var (
-		t          domain.Track
-		fileExt    string
-		sourceType string
-		isStarred  int
-		addedAt    string
-		updatedAt  string
+		t            domain.Track
+		fileExt      string
+		sourceType   string
+		isStarred    int
+		starredAtStr string
+		addedAtStr   string
+		updatedAtStr string
 	)
 	err := s.Scan(
-		&t.ID,
-		&t.Title,
-		&t.Artist,
-		&t.AlbumArtist,
-		&t.Album,
-		&t.Genre,
-		&t.Year,
-		&t.TrackNumber,
-		&t.DurationSec,
-		&fileExt,
-		&t.MimeType,
-		&t.FileSizeBytes,
-		&sourceType,
-		&t.SourceURL,
-		&t.CoverURL,
-		&t.GDriveFileID,
-		&t.GDriveCoverID,
-		&isStarred,
-		&addedAt,
-		&updatedAt,
+		&t.ID, &t.Title, &t.Artist, &t.AlbumArtist, &t.Album,
+		&t.Genre, &t.Year, &t.TrackNumber, &t.DurationSec,
+		&fileExt, &t.MimeType, &t.FileSizeBytes,
+		&sourceType, &t.SourceURL, &t.CoverURL,
+		&t.GDriveFileID, &t.GDriveCoverID,
+		&isStarred, &starredAtStr, &addedAtStr, &updatedAtStr,
 	)
 	if err != nil {
 		return domain.Track{}, err
@@ -277,8 +258,9 @@ func scanTrack(s rowScanner) (domain.Track, error) {
 	t.FileExt = domain.FileExt(fileExt)
 	t.SourceType = domain.SourceType(sourceType)
 	t.IsStarred = isStarred != 0
-	t.AddedAt = parseTS(addedAt)
-	t.UpdatedAt = parseTS(updatedAt)
+	t.StarredAt = parseTS(starredAtStr)
+	t.AddedAt = parseTS(addedAtStr)
+	t.UpdatedAt = parseTS(updatedAtStr)
 	return t, nil
 }
 
@@ -306,37 +288,55 @@ func (r *SQLiteRepository) queryTracks(ctx context.Context, query string, args .
 // ── Starred ──────────────────────────────────────────────────────────────────
 
 func (r *SQLiteRepository) SetTrackStarred(ctx context.Context, trackID string, starred bool) error {
-	val := boolToInt(starred)
 	now := formatTS(time.Now().UTC())
-
-	if _, err := r.db.ExecContext(ctx,
-		`UPDATE tracks SET is_starred = ?, updated_at = ? WHERE id = ?;`,
-		val, now, trackID,
-	); err != nil {
-		return fmt.Errorf("store: set starred %q: %w", trackID, err)
+	var (
+		isStarred int
+		starredAt string
+	)
+	if starred {
+		isStarred = 1
+		starredAt = now
 	}
-
-	if _, err := r.db.ExecContext(ctx,
-		`UPDATE local_cache SET is_pinned = ? WHERE track_id = ?;`,
-		val, trackID,
-	); err != nil {
-		return fmt.Errorf("store: sync cache pin %q: %w", trackID, err)
+	res, err := r.db.ExecContext(ctx, `
+		UPDATE tracks
+		SET is_starred = ?, starred_at = ?, updated_at = ?
+		WHERE id = ?;
+	`, isStarred, starredAt, now, trackID)
+	if err != nil {
+		return fmt.Errorf("store: set track starred: %w", err)
+	}
+	if n, err := res.RowsAffected(); err == nil && n == 0 {
+		return domain.ErrTrackNotFound
 	}
 	return nil
 }
 
 func (r *SQLiteRepository) ListStarredTracks(ctx context.Context) ([]domain.Track, error) {
-	const q = `
-SELECT id, title, artist, album_artist, album, genre, year, track_number, duration_sec,
-       file_ext, mime_type, file_size_bytes,
-       source_type, source_url, cover_url,
-       gdrive_file_id, gdrive_cover_id, is_starred,
-       added_at, updated_at
+	const q = `SELECT ` + trackSelectColumns + `
 FROM tracks
 WHERE is_starred = 1
-ORDER BY updated_at DESC, id ASC;
-`
-	return r.queryTracks(ctx, q)
+ORDER BY
+    CASE WHEN starred_at != '' THEN starred_at ELSE updated_at END DESC,
+    id ASC;`
+	tracks, err := r.queryTracks(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	sort.Slice(tracks, func(i, j int) bool {
+		ti := tracks[i].StarredAt
+		if ti.IsZero() {
+			ti = tracks[i].UpdatedAt
+		}
+		tj := tracks[j].StarredAt
+		if tj.IsZero() {
+			tj = tracks[j].UpdatedAt
+		}
+		if !ti.Equal(tj) {
+			return ti.After(tj)
+		}
+		return tracks[i].ID < tracks[j].ID
+	})
+	return tracks, nil
 }
 
 func (r *SQLiteRepository) SetAlbumStarred(ctx context.Context, albumID string, starred bool) error {

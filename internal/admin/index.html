@@ -385,6 +385,14 @@
 
     <!-- ALBUMS TAB -->
     <section id="tab-albums" class="tab-view hidden">
+      <fieldset>
+        <legend>Starred Albums (★)</legend>
+        <div class="toolbar" style="margin-bottom:8px;">
+          <span id="starred-albums-count" class="muted">0 starred albums</span>
+          <button type="button" id="refresh-starred-albums-btn" class="btn btn-sm">Refresh Starred</button>
+        </div>
+        <div id="starred-albums-list" class="muted">Loading starred albums...</div>
+      </fieldset>
       <div class="grid-2">
         <fieldset>
           <legend>Batch Rename Album</legend>
@@ -678,6 +686,7 @@
       document.getElementById("tab-" + tab).classList.remove("hidden");
       if (tab === "albums") renderAlbums();
       if (tab === "playlists") loadPlaylists();
+      if (tab === "albums") loadStarredAlbums();
     });
   });
 
@@ -2178,7 +2187,63 @@
   });
 
   loadTracks();
+  async function loadStarredAlbums() {
+    const listEl = document.getElementById("starred-albums-list");
+    const countEl = document.getElementById("starred-albums-count");
+    if (!listEl) return;
+    try {
+      const data = await api("/api/albums/starred");
+      const list = data.albums || [];
+      if (countEl) countEl.textContent = list.length + " starred albums";
+      if (list.length === 0) {
+        listEl.innerHTML = '<div class="muted">No starred albums.</div>';
+        return;
+      }
+      listEl.innerHTML = list.map(a => {
+        const coverHtml = a.cover_track_id
+          ? '<img src="/api/tracks/' + encodeURIComponent(a.cover_track_id) + '/cover" onerror="this.style.display=\'none\'; this.parentNode.textContent=\'♪\';">'
+          : '♪';
+        return '<div class="playlist-card">' +
+          '<div class="playlist-card-left">' +
+            '<div class="playlist-cover-thumb">' + coverHtml + '</div>' +
+            '<div style="min-width:0;">' +
+              '<div><strong>' + escapeHtml(a.album) + '</strong> <span class="muted">(' + (a.track_count || 0) + ' tracks)</span></div>' +
+              '<div class="muted">' + escapeHtml(a.artist || "Unknown Artist") + ' · <span class="track-id-sub">' + escapeHtml(a.album_id) + '</span></div>' +
+            '</div>' +
+          '</div>' +
+          '<div class="actions">' +
+            '<button type="button" class="btn btn-sm btn-danger" data-unstar-album="' + escapeHtml(a.album_id) + '">Unstar</button>' +
+          '</div>' +
+        '</div>';
+      }).join("");
+    } catch (err) {
+      listEl.innerHTML = '<div class="muted">' + escapeHtml(err.message) + '</div>';
+    }
+  }
+
+  document.getElementById("refresh-starred-albums-btn").addEventListener("click", loadStarredAlbums);
+
+  document.getElementById("starred-albums-list").addEventListener("click", async (e) => {
+    const btn = e.target.closest("button[data-unstar-album]");
+    if (!btn) return;
+    const albumId = btn.dataset.unstarAlbum;
+    btn.disabled = true;
+    try {
+      await api("/api/albums/star", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({ album_id: albumId, starred: false })
+      });
+      showToast("Album removed from starred", "ok");
+      await loadStarredAlbums();
+    } catch (err) {
+      showToast(err.message, "error");
+      btn.disabled = false;
+    }
+  });
+
   loadPlaylists();
+  loadStarredAlbums();
   checkHydrateStatus();
 })();
 </script>

@@ -576,10 +576,15 @@ func (s *Server) handleSearch3(w http.ResponseWriter, r *http.Request) {
 	artists := make([]ArtistID3, 0, aEnd-aStart)
 	artists = append(artists, allArtists[aStart:aEnd]...)
 
+	starredAlbums, _ := s.store.ListStarredAlbums(s.ctx(r))
 	filteredAlbums := make([]AlbumID3, 0, len(allAlbums))
 	for _, alb := range allAlbums {
 		if alb.Name == "" || alb.Name == "Singles" {
 			continue
+		}
+		starredStr := ""
+		if ts, ok := starredAlbums[alb.ID]; ok {
+			starredStr = formatSubsonicTime(ts)
 		}
 		filteredAlbums = append(filteredAlbums, AlbumID3{
 			ID:        alb.ID,
@@ -590,6 +595,7 @@ func (s *Server) handleSearch3(w http.ResponseWriter, r *http.Request) {
 			SongCount: alb.SongCount,
 			Duration:  alb.Duration,
 			Created:   alb.Created,
+			Starred:   starredStr,
 		})
 	}
 	albStart, albEnd := slicePageRange(len(filteredAlbums), albumOffset, albumCount)
@@ -1332,17 +1338,18 @@ func (s *Server) handleGetStarred(w http.ResponseWriter, r *http.Request) {
 			for _, alb := range albums {
 				if ts, ok := starredAlbumMap[alb.ID]; ok {
 					starredAlbums = append(starredAlbums, ChildSong{
-						ID:       alb.ID,
-						IsDir:    true,
-						Title:    alb.Name,
-						Album:    alb.Name,
-						Artist:   alb.Artist,
-						CoverArt: alb.CoverArt,
-						Duration: alb.Duration,
-						Created:  alb.Created,
-						AlbumID:  alb.ID,
-						ArtistID: alb.ArtistID,
-						Starred:  formatSubsonicTime(ts),
+						ID:        alb.ID,
+						IsDir:     true,
+						Title:     alb.Name,
+						Album:     alb.Name,
+						Artist:    alb.Artist,
+						CoverArt:  alb.CoverArt,
+						SongCount: alb.SongCount,
+						Duration:  alb.Duration,
+						Created:   alb.Created,
+						AlbumID:   alb.ID,
+						ArtistID:  alb.ArtistID,
+						Starred:   formatSubsonicTime(ts),
 					})
 				}
 			}

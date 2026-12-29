@@ -121,7 +121,8 @@ type Track struct {
 	CoverURL      string     `json:"cover_url,omitempty"`
 	GDriveFileID  string     `json:"gdrive_file_id,omitempty"`
 	GDriveCoverID string     `json:"gdrive_cover_id,omitempty"`
-	IsStarred     bool       `json:"is_starred"`
+	IsStarred bool      `json:"is_starred"`
+	StarredAt time.Time `json:"starred_at,omitempty"`
 	AddedAt       time.Time  `json:"added_at"`
 	UpdatedAt     time.Time  `json:"updated_at"`
 }

@@ -26,6 +26,7 @@ CREATE TABLE IF NOT EXISTS tracks (
     gdrive_file_id TEXT NOT NULL DEFAULT '',
     gdrive_cover_id TEXT NOT NULL DEFAULT '',
     is_starred INTEGER NOT NULL DEFAULT 0,
+    starred_at TEXT NOT NULL DEFAULT '',
     added_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -91,6 +92,17 @@ func RunMigrations(ctx context.Context, db *sql.DB) error {
 		if _, err := db.ExecContext(ctx, `ALTER TABLE tracks ADD COLUMN album_artist TEXT NOT NULL DEFAULT '';`); err != nil {
 			return fmt.Errorf("store: add tracks.album_artist column: %w", err)
 		}
+	}
+	if !cols["starred_at"] {
+		if _, err := db.ExecContext(ctx, `ALTER TABLE tracks ADD COLUMN starred_at TEXT NOT NULL DEFAULT '';`); err != nil {
+			return fmt.Errorf("store: add tracks.starred_at column: %w", err)
+		}
+		if _, err := db.ExecContext(ctx, `UPDATE tracks SET starred_at = updated_at WHERE is_starred = 1 AND starred_at = '';`); err != nil {
+			return fmt.Errorf("store: backfill tracks.starred_at: %w", err)
+		}
+	}
+	if _, err := db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_tracks_starred_at ON tracks(is_starred, starred_at);`); err != nil {
+		return fmt.Errorf("store: create idx_tracks_starred_at: %w", err)
 	}
 	return nil
 }

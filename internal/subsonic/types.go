@@ -184,6 +184,7 @@ type ChildSong struct {
 	AlbumID     string `json:"albumId,omitempty" xml:"albumId,attr,omitempty"`
 	ArtistID    string `json:"artistId,omitempty" xml:"artistId,attr,omitempty"`
 	Type        string `json:"type,omitempty" xml:"type,attr,omitempty"`
+    SongCount int `json:"songCount,omitempty" xml:"songCount,attr,omitempty"`
 	Starred     string `json:"starred,omitempty" xml:"starred,attr,omitempty"`
 }
 
@@ -243,6 +244,11 @@ func makeArtistID(artist string) string {
 	}
 	sum := sha256.Sum256([]byte("artist::" + norm))
 	return "art_" + hex.EncodeToString(sum[:8])
+}
+
+// MakeAlbumID returns the canonical Subsonic album ID for an artist and album title.
+func MakeAlbumID(artist, album string) string {
+	return makeAlbumID(artist, album)
 }
 
 func makeAlbumID(artist, album string) string {
@@ -551,7 +557,11 @@ func trackToChildSongWithAlbumArtist(t domain.Track, albumArtist string) ChildSo
 		Type:        "music",
 	}
 	if t.IsStarred {
-		song.Starred = formatSubsonicTime(t.UpdatedAt)
+		ts := t.StarredAt
+		if ts.IsZero() {
+			ts = t.UpdatedAt
+		}
+		song.Starred = formatSubsonicTime(ts)
 	}
 	return song
 }

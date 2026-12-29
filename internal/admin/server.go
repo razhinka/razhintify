@@ -92,6 +92,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/tracks/{id}/cover", s.handleUploadTrackCover)
 	s.mux.HandleFunc("POST /api/tracks/{id}/audio", s.handleHotSwapAudio)
 	s.mux.HandleFunc("DELETE /api/tracks/{id}", s.handleDeleteTrack)
+	s.mux.HandleFunc("GET /api/albums/starred", s.handleListStarredAlbums)
+	s.mux.HandleFunc("POST /api/albums/star", s.handleSetAlbumStarred)
 	s.mux.HandleFunc("POST /api/albums/rename", s.handleRenameAlbum)
 	s.mux.HandleFunc("POST /api/albums/cover", s.handleUploadAlbumCover)
 	s.mux.HandleFunc("POST /api/albums/strip-prefix", s.handleStripTitlePrefix)

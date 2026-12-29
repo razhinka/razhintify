@@ -1316,6 +1316,114 @@ func (s *Server) handleDeleteTrack(w http.ResponseWriter, r *http.Request) {
 
 // ── Albums ──────────────────────────────────────────────────────────────────
 
+type starredAlbumItem struct {
+	AlbumID    string `json:"album_id"`
+	Album      string `json:"album"`
+	Artist     string `json:"artist"`
+	TrackCount int    `json:"track_count"`
+	CoverTrack string `json:"cover_track_id"`
+	StarredAt  string `json:"starred_at"`
+}
+
+type setAlbumStarRequest struct {
+	AlbumID string `json:"album_id"`
+	Starred bool   `json:"starred"`
+}
+
+func (s *Server) handleListStarredAlbums(w http.ResponseWriter, r *http.Request) {
+	starredMap, err := s.store.ListStarredAlbums(r.Context())
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if len(starredMap) == 0 {
+		writeJSON(w, http.StatusOK, map[string]any{"albums": []starredAlbumItem{}})
+		return
+	}
+
+	tracks, err := s.store.ListAllTracks(r.Context())
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	type agg struct {
+		album      string
+		artist     string
+		count      int
+		coverTrack string
+	}
+	byID := make(map[string]*agg)
+	for _, t := range tracks {
+		alb := strings.TrimSpace(t.Album)
+		if alb == "" {
+			continue
+		}
+		art := strings.TrimSpace(t.AlbumArtist)
+		if art == "" {
+			art = strings.TrimSpace(t.Artist)
+		}
+		aid := subsonic.MakeAlbumID(art, alb)
+		if _, ok := starredMap[aid]; !ok {
+			continue
+		}
+		cur := byID[aid]
+		if cur == nil {
+			cur = &agg{
+				album:      alb,
+				artist:     art,
+				coverTrack: t.ID,
+			}
+			byID[aid] = cur
+		}
+		cur.count++
+	}
+
+	out := make([]starredAlbumItem, 0, len(starredMap))
+	for aid, ts := range starredMap {
+		item := starredAlbumItem{
+			AlbumID:   aid,
+			Album:     aid,
+			StarredAt: ts.UTC().Format(time.RFC3339),
+		}
+		if cur, ok := byID[aid]; ok {
+			item.Album = cur.album
+			item.Artist = cur.artist
+			item.TrackCount = cur.count
+			item.CoverTrack = cur.coverTrack
+		}
+		out = append(out, item)
+	}
+
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].StarredAt > out[j].StarredAt
+	})
+
+	writeJSON(w, http.StatusOK, map[string]any{"albums": out})
+}
+
+func (s *Server) handleSetAlbumStarred(w http.ResponseWriter, r *http.Request) {
+	var req setAlbumStarRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid JSON payload: "+err.Error())
+		return
+	}
+	albumID := strings.TrimSpace(req.AlbumID)
+	if albumID == "" {
+		writeJSONError(w, http.StatusBadRequest, "album_id is required")
+		return
+	}
+	if err := s.store.SetAlbumStarred(r.Context(), albumID, req.Starred); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":   "ok",
+		"album_id": albumID,
+		"starred":  req.Starred,
+	})
+}
+
 type renameAlbumRequest struct {
 	OldAlbum string `json:"old_album"`
 	NewAlbum string `json:"new_album"`

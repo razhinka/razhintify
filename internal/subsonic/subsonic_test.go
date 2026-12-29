@@ -742,9 +742,35 @@ func TestStarUnstarAlbum_GetStarred2AndAlbumList2(t *testing.T) {
 		t.Fatalf("expected Starred timestamp on getAlbum, got %+v", albDetail)
 	}
 
+	searchStarred := doSubsonicJSON(t, srv, "/rest/search3.view?f=json&query=Demon").SubsonicResponse.SearchResult3
+	if searchStarred == nil || len(searchStarred.Album) != 1 || searchStarred.Album[0].Starred == "" {
+		t.Fatalf("expected Starred timestamp on search3 album, got %+v", searchStarred)
+	}
+
 	doSubsonicJSON(t, srv, "/rest/unstar.view?f=json&albumId="+demonID)
 	starredAfter := doSubsonicJSON(t, srv, "/rest/getStarred2.view?f=json").SubsonicResponse.Starred2
 	if len(starredAfter.Album) != 0 {
 		t.Fatalf("expected 0 starred albums after unstar, got %+v", starredAfter.Album)
+	}
+
+	searchUnstarred := doSubsonicJSON(t, srv, "/rest/search3.view?f=json&query=Demon").SubsonicResponse.SearchResult3
+	if searchUnstarred == nil || len(searchUnstarred.Album) != 1 || searchUnstarred.Album[0].Starred != "" {
+		t.Fatalf("expected empty Starred on search3 album after unstar, got %+v", searchUnstarred)
+	}
+
+	// Verify track star/unstar across getStarred2, getAlbum, and search3.
+	doSubsonicJSON(t, srv, "/rest/star.view?f=json&id=a1")
+	starredTrack := doSubsonicJSON(t, srv, "/rest/getStarred2.view?f=json").SubsonicResponse.Starred2
+	if starredTrack == nil || len(starredTrack.Song) != 1 || starredTrack.Song[0].ID != "a1" || starredTrack.Song[0].Starred == "" {
+		t.Fatalf("expected 1 starred song in getStarred2, got %+v", starredTrack)
+	}
+	searchTrack := doSubsonicJSON(t, srv, "/rest/search3.view?f=json&query=Intro").SubsonicResponse.SearchResult3
+	if searchTrack == nil || len(searchTrack.Song) != 1 || searchTrack.Song[0].Starred == "" {
+		t.Fatalf("expected Starred on search3 song, got %+v", searchTrack)
+	}
+	doSubsonicJSON(t, srv, "/rest/unstar.view?f=json&id=a1")
+	starredTrackAfter := doSubsonicJSON(t, srv, "/rest/getStarred2.view?f=json").SubsonicResponse.Starred2
+	if len(starredTrackAfter.Song) != 0 {
+		t.Fatalf("expected 0 starred songs after unstar, got %+v", starredTrackAfter.Song)
 	}
 }
